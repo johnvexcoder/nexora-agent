@@ -11,7 +11,7 @@ const VERSION = '2.0.0';
 async function main() {
   console.log(`
   ╔═══════════════════════════════════════╗
-  ║   HomeLab Agent v${VERSION}              ║
+  ║   Nexora Agent v${VERSION}              ║
   ║   Modular Plugin-Based Architecture   ║
   ╚═══════════════════════════════════════╝
 `);

@@ -30,8 +30,8 @@ export async function initPlugins(ctx: PluginContext): Promise<void> {
 
   for (const entry of allEntries) {
     const p = entry.plugin;
-    p.init(ctx);
     try {
+      p.init(ctx);
       const supported = await p.detect();
       p.setEnabled(supported);
       if (supported) {
@@ -65,6 +65,7 @@ export async function collectDue(): Promise<PluginData[]> {
   const tasks = enabledEntries
     .filter((e) => now - e.lastPollAt >= e.plugin.meta.recommendedPollMs)
     .map(async (e) => {
+      e.lastPollAt = now;
       try {
         const data = await e.plugin.collect();
         const pd = e.plugin.wrapData(data);
@@ -91,6 +92,7 @@ export async function checkEventsDue(): Promise<AgentEvent[]> {
   const tasks = enabledEntries
     .filter((e) => now - e.lastEventAt >= e.plugin.meta.recommendedEventMs)
     .map(async (e) => {
+      e.lastEventAt = now;
       try {
         const evts = await e.plugin.checkEvents();
         events.push(...evts);

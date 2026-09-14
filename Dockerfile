@@ -16,7 +16,7 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
 ENV NODE_ENV=production
 ENV STATE_DIR=/var/lib/homelab-agent
-RUN mkdir -p /var/lib/homelab-agent
-USER root
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["sh", "-c", "kill -0 1"]
+RUN mkdir -p /var/lib/homelab-agent && chown node:node /var/lib/homelab-agent
+USER node
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["node", "dist/healthcheck.js"]
 CMD ["node", "dist/index.js"]

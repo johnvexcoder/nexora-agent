@@ -55,7 +55,7 @@ export class DockerPlugin extends Plugin {
 
   async detect(): Promise<boolean> {
     // Check if Docker socket exists
-    if (!fs.existsSync(hostPath(this.ctx.dockerSocket))) {
+    if (!fs.existsSync(this.ctx.dockerSocket)) {
       return false;
     }
     if (!Docker) {

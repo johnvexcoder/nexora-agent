@@ -1,7 +1,7 @@
 services:
   homelab-agent:
     build: .
-    container_name: homelab-agent
+    container_name: nexora-agent
     restart: unless-stopped
     init: true
     privileged: false
@@ -17,8 +17,10 @@ services:
     secrets:
       - agent_api_key
     volumes:
-      - /:/host:ro,rslave
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /etc/os-release:/host/etc/os-release:ro
+      - /etc/machine-id:/host/etc/machine-id:ro
       - homelab-agent-state:/var/lib/homelab-agent
     read_only: true
     tmpfs:
@@ -40,3 +42,4 @@ secrets:
 
 volumes:
   homelab-agent-state:
+    name: ${NEXORA_AGENT_STATE_VOLUME:-homelab-agent_homelab-agent-state}

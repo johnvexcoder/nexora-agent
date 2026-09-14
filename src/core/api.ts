@@ -47,6 +47,8 @@ function postJson(
           }
           data += chunk;
         });
+        res.on('error', reject);
+        res.on('aborted', () => reject(new Error('Dashboard response aborted')));
         res.on('end', () => {
           resolve({ ok: res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode ?? 0, body: data });
         });

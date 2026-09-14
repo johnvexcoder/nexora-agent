@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/johnvexcoder/HomeLab-OS/main/frontend/public/favicon.svg" width="110" height="110" alt="HomeLab OS icon" />
+<img src="https://raw.githubusercontent.com/johnvexcoder/Nexora/main/frontend/public/favicon.svg" width="110" height="110" alt="Nexora icon" />
 
-# HomeLab Agent
+# Nexora Agent
 
-**Modular, plugin-based system telemetry agent for [HomeLab OS](https://github.com/johnvexcoder/HomeLab-OS).**
+**Modular, plugin-based system telemetry agent for [Nexora](https://github.com/johnvexcoder/Nexora).**
 
 Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware sensors, SMART disk health, and network data — then reports securely to the HomeLab Dashboard.
 
@@ -41,11 +41,11 @@ Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware se
 
 ## Overview
 
-HomeLab Agent runs on every host in your infrastructure and reports **node-local telemetry** that the Proxmox API does **not** expose — temperatures, fan speeds, SMART health, kernel information, local services, and more.
+Nexora Agent runs on every host in your infrastructure and reports **node-local telemetry** that the Proxmox API does **not** expose — temperatures, fan speeds, SMART health, kernel information, local services, and more.
 
-The agent and the Proxmox API are **not competitors**. They are two independent data providers. The HomeLab OS backend merges data from both into a single unified model. The frontend never knows whether information came from the Proxmox API or the agent.
+The agent and the Proxmox API are **not competitors**. They are two independent data providers. The Nexora backend merges data from both into a single unified model. The frontend never knows whether information came from the Proxmox API or the agent.
 
-| Proxmox API (authoritative) | HomeLab Agent (enrichment) |
+| Proxmox API (authoritative) | Nexora Agent (enrichment) |
 |---|---|
 | VM / LXC inventory & runtime metrics | CPU temperature, fan speeds, voltages |
 | Cluster information | SMART disk health & remaining life |
@@ -65,7 +65,7 @@ The agent and the Proxmox API are **not competitors**. They are two independent 
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│                    HomeLab Agent                               │
+│                    Nexora Agent                               │
 │      Agent Core  ·  TypeScript / Node 24 LTS                   │
 │                                                                │
 │   Registry (capabil.) · Shared cache · Event engine            │
@@ -92,7 +92,7 @@ The agent and the Proxmox API are **not competitors**. They are two independent 
                           report ────►
 
 ┌────────────────────────────────────────────────────────────────┐
-│              HomeLab OS Dashboard (backend)                    │
+│              Nexora Dashboard (backend)                    │
 │  merges Agent + Proxmox data into a unified model              │
 │  telemetry engine · history · alerts · WebSocket               │
 └────────────────────────────────────────────────────────────────┘
@@ -197,7 +197,7 @@ The backend combines these with Proxmox events into a unified event timeline.
 
 - Node.js ≥ 24 (the installer handles this automatically)
 - Linux (any distribution)
-- Network access to the HomeLab OS frontend proxy (`https://<dashboard-host>/api`, or explicit private-LAN HTTP)
+- Network access to the Nexora frontend proxy (`https://<dashboard-host>/api`, or explicit private-LAN HTTP)
 
 ### Quick Install (recommended)
 
@@ -250,7 +250,7 @@ The agent appears in your dashboard within **10–15 seconds** with status **onl
 
 ### Step 1: Create an Agent Entry in the Dashboard
 
-Log into your HomeLab OS dashboard at `http://DASHBOARD_IP:3000`, navigate to **Settings → Agents → New Agent**:
+Log into your Nexora dashboard at `http://DASHBOARD_IP:3000`, navigate to **Settings → Agents → New Agent**:
 
 | Field | PVE0 Example | debian02 Example |
 |-------|-------------|-----------------|
@@ -442,7 +442,7 @@ Built with care by **[John Vex Coder](https://github.com/johnvexcoder)** ✨
 [![GitHub](https://img.shields.io/static/v1?style=for-the-badge&label=GitHub&message=@johnvexcoder&color=181717&logo=github&logoColor=white)](https://github.com/johnvexcoder)
 [![Ko-Fi](https://img.shields.io/static/v1?style=for-the-badge&label=Support%20me&message=Ko-Fi&color=FF5E5B&logo=kofi&logoColor=white)](https://ko-fi.com/johnvexcoder)
 
-**Part of the [HomeLab OS](https://github.com/johnvexcoder/HomeLab-OS) ecosystem** — the self-hosted infrastructure dashboard the agent feeds.
+**Part of the [Nexora](https://github.com/johnvexcoder/Nexora) ecosystem** — the self-hosted infrastructure dashboard the agent feeds.
 
 ---
 

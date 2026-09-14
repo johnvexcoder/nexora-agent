@@ -1,0 +1,7 @@
+# Optional: access to this socket grants Docker-daemon privileges even with :ro.
+services:
+  homelab-agent:
+    group_add:
+      - "${DOCKER_GID:?Set DOCKER_GID to the host socket group ID}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro

@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { AgentConfig } from './config.js';
 import type { HostInfo, AgentReport, AgentEvent, PluginData } from '../types/index.js';
 import { log } from './logger.js';
@@ -28,6 +30,10 @@ export class Agent {
   private eventRunning = false;
   private reportFailures = 0;
   private nextReportAt = 0;
+  private nextEventsAt = 0;
+  private eventFailures = 0;
+  private lastSuccessAt = 0;
+  private stopping = false;
 
   constructor(config: AgentConfig) {
     this.config = config;
@@ -65,8 +71,10 @@ export class Agent {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     if (this.pollTimer) clearInterval(this.pollTimer);
     if (this.eventTimer) clearInterval(this.eventTimer);
+    while (this.pollRunning || this.eventRunning) await new Promise((resolve) => setTimeout(resolve, 50));
     await saveEventQueue(this.config.stateDir, this.pendingEvents);
     log.info('agent', 'Agent stopped');
   }
@@ -77,25 +85,27 @@ export class Agent {
    * The shared cache is updated internally by the registry.
    */
   private async pollCycle(): Promise<void> {
-    if (this.pollRunning) return;
+    if (this.stopping || this.pollRunning) return;
     this.pollRunning = true;
     try {
       const freshlyCollected = await collectDue();
-      if (freshlyCollected.length === 0) return; // no plugin was due
+      if (cacheGetAll().length === 0) return;
 
       // Build a delta report — only freshly collected data
-      const report = this.buildDeltaReport(freshlyCollected);
+      const report = this.buildDeltaReport(cacheGetAll());
 
       if (Date.now() < this.nextReportAt) return;
 
       if (!this.registered) {
         this.registered = await registerAgent(this.config, report);
+        if (!this.registered) { this.scheduleReportRetry(); return; }
       }
 
       const ok = await reportMetrics(this.config, report);
       if (ok) {
         this.reportFailures = 0;
-        this.nextReportAt = 0;
+        this.nextReportAt = Date.now() + this.config.pollInterval;
+        this.lastSuccessAt = Date.now();
         log.debug('agent', `Reported ${freshlyCollected.length} plugin(s): ${freshlyCollected.map((p) => p.plugin).join(', ')}`);
       } else {
         this.scheduleReportRetry();
@@ -104,6 +114,10 @@ export class Agent {
       this.scheduleReportRetry();
       log.error('agent', `Poll cycle failed: ${(err as Error).message}`);
     } finally {
+      try {
+        await fs.mkdir(this.config.stateDir, { recursive: true, mode: 0o700 });
+        await fs.writeFile(path.join(this.config.stateDir, 'health.json'), JSON.stringify({ checkedAt: Date.now(), lastSuccessAt: this.lastSuccessAt, pollInterval: this.config.pollInterval }), { mode: 0o600 });
+      } catch (err) { log.error('health', `Unable to persist health: ${(err as Error).message}`); }
       this.pollRunning = false;
     }
   }
@@ -113,7 +127,7 @@ export class Agent {
    * Events are accumulated and flushed periodically.
    */
   private async eventCycle(): Promise<void> {
-    if (this.eventRunning) return;
+    if (this.stopping || this.eventRunning) return;
     this.eventRunning = true;
     try {
       const events = await checkEventsDue();
@@ -128,15 +142,19 @@ export class Agent {
       }
 
       // Flush accumulated events
-      if (this.pendingEvents.length > 0) {
+      if (this.registered && Date.now() >= this.nextEventsAt && this.pendingEvents.length > 0) {
         // Peek at the batch without removing them yet
         const batch = this.pendingEvents.slice(0, this.config.maxEventsPerReport);
         const ok = await reportEvents(this.config, this.hostInfo.hostId, batch);
         if (ok) {
+          this.eventFailures = 0;
+          this.nextEventsAt = 0;
           // Success: remove acknowledged events
           this.pendingEvents.splice(0, batch.length);
           await saveEventQueue(this.config.stateDir, this.pendingEvents);
         } else {
+          this.eventFailures = Math.min(this.eventFailures + 1, 10);
+          this.nextEventsAt = Date.now() + Math.min(300_000, 1000 * 2 ** this.eventFailures) + Math.random() * 1000;
           log.warn('events', `Failed to deliver ${batch.length} event(s), retaining in queue (size: ${this.pendingEvents.length})`);
           // Ensure queue does not grow infinitely during a long outage
         }

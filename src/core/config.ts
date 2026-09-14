@@ -37,8 +37,7 @@ export function loadConfig(): AgentConfig {
   const allowInsecureHttp = bool('ALLOW_INSECURE_HTTP', DEFAULTS.allowInsecureHttp!);
 
   if (!dashboardUrl) {
-    console.error('[config] DASHBOARD_URL is required');
-    process.exit(1);
+    throw new Error('DASHBOARD_URL is required');
   }
   let parsedDashboard: URL;
   try {
@@ -49,7 +48,13 @@ export function loadConfig(): AgentConfig {
   if (!['http:', 'https:'].includes(parsedDashboard.protocol)) {
     throw new Error('DASHBOARD_URL must use http:// or https://');
   }
-  const loopback = ['localhost', '127.0.0.1', '::1'].includes(parsedDashboard.hostname);
+  if (parsedDashboard.username || parsedDashboard.password || parsedDashboard.search || parsedDashboard.hash) {
+    throw new Error('DASHBOARD_URL must not contain credentials, query parameters, or fragments');
+  }
+  if (parsedDashboard.pathname.replace(/\/+$/, '') !== '/api') throw new Error('DASHBOARD_URL must end in /api');
+  const logLevel = env('LOG_LEVEL') || DEFAULTS.logLevel!;
+  if (!['debug', 'info', 'warn', 'error'].includes(logLevel)) throw new Error('LOG_LEVEL must be debug, info, warn, or error');
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsedDashboard.hostname);
   if (parsedDashboard.protocol === 'http:' && !loopback && !allowInsecureHttp) {
     throw new Error('Refusing to send the agent key over HTTP. Use HTTPS or explicitly set ALLOW_INSECURE_HTTP=true for a trusted LAN.');
   }
@@ -57,8 +62,7 @@ export function loadConfig(): AgentConfig {
     console.warn('[config] ALLOW_INSECURE_HTTP=true: agent credentials are not encrypted in transit');
   }
   if (!apiKey) {
-    console.error('[config] API_KEY is required');
-    process.exit(1);
+    throw new Error('API_KEY is required');
   }
 
   return {
@@ -71,7 +75,7 @@ export function loadConfig(): AgentConfig {
     hostId: env('HOST_ID') || '',
     hostName: env('HOST_NAME') || '',
     dockerSocket: env('DOCKER_SOCKET') || DEFAULTS.dockerSocket!,
-    logLevel: (env('LOG_LEVEL') || DEFAULTS.logLevel!) as AgentConfig['logLevel'],
+    logLevel: logLevel as AgentConfig['logLevel'],
     maxEventsPerReport: num('MAX_EVENTS_PER_REPORT', DEFAULTS.maxEventsPerReport!),
     hostRoot: env('HOST_ROOT') || DEFAULTS.hostRoot!,
     stateDir: env('STATE_DIR') || DEFAULTS.stateDir!,
@@ -84,7 +88,9 @@ export function currentApiKey(config: AgentConfig): string {
 
 function readSecretFile(file: string): string {
   try {
-    return fs.readFileSync(file, 'utf8').trim();
+    const key = fs.readFileSync(file, 'utf8').trim();
+    if (!key) throw new Error('key file is empty');
+    return key;
   } catch (err) {
     throw new Error(`Unable to read API_KEY_FILE ${file}: ${(err as Error).message}`, { cause: err });
   }
@@ -97,12 +103,14 @@ function env(key: string): string {
 function num(key: string, fallback: number): number {
   const raw = process.env[key];
   if (!raw) return fallback;
-  const n = parseInt(raw, 10);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > 2_147_483_647) throw new Error(`${key} must be a positive integer below 2147483648`);
+  return n;
 }
 
 function bool(key: string, fallback: boolean): boolean {
   const raw = process.env[key];
   if (raw === undefined || raw === '') return fallback;
+  if (!['true', 'false'].includes(raw.toLowerCase())) throw new Error(`${key} must be true or false`);
   return raw.toLowerCase() === 'true';
 }
