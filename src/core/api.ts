@@ -77,6 +77,7 @@ export async function registerAgent(
     const res = await postJson(url, {
       'X-Agent-Key': currentApiKey(config),
       'X-Agent-Version': report.agentVersion,
+      ...(report.protocolVersion !== undefined ? { 'X-Protocol-Version': String(report.protocolVersion) } : {}),
     }, {
       hostId: report.hostInfo.hostId,
       hostName: report.hostInfo.hostName,
@@ -115,6 +116,7 @@ export async function reportMetrics(
     const res = await postJson(url, {
       'X-Agent-Key': currentApiKey(config),
       'X-Agent-Version': report.agentVersion,
+      ...(report.protocolVersion !== undefined ? { 'X-Protocol-Version': String(report.protocolVersion) } : {}),
     }, report);
     if (!res.ok) {
       log.error('api', `Report failed ${res.status}: ${res.body}`);

@@ -76,6 +76,12 @@ export interface AgentReport {
   events: AgentEvent[];
   reportedAt: number;
   agentVersion: string;
+  /**
+   * Reserved for the versioned v1 envelope (see docs/PROTOCOL.md).
+   * Currently not emitted so existing Core deployments keep receiving the
+   * implicit v0 format. Set to 1 only once the Core can parse v1.
+   */
+  protocolVersion?: number;
 }
 
 export interface AgentEvent {
