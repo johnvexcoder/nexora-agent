@@ -1,0 +1,169 @@
+# Nexora Agent — Current Architecture Audit
+
+Status: audit snapshot of `HomeLab-Agent` as of commit `62924be` (branch `nexora/redesign-agent`).
+This document describes the repository as it works today. It is a point-in-time reference for the Nexora migration and should be updated when the architecture changes.
+
+## 1. Language and runtime
+
+- **Language:** TypeScript, strict mode, cross-platform targets via Node.js only.
+- **Runtime:** Node.js `>=24` (ESM, `"type": "module"`). CI and the Docker image pin Node 24 LTS.
+- **Compilation target:** ES2022, `module` / `moduleResolution` = NodeNext, output to `dist/`.
+- **Dependencies:**
+  - Runtime: `dockerode` v5 (Docker socket client — the only runtime dependency).
+  - Dev: `tsx`, `typescript`, `eslint`, `typescript-eslint`, `@types/*`.
+- **Version:** `2.0.0` (`package.json`); the same version is hard-coded in `src/index.ts:9` and `src/core/agent.ts:11`.
+
+## 2. Repository layout
+
+```
+src/
+  index.ts                 entrypoint: config → detection → plugin init → Agent lifecycle
+  healthcheck.ts           Docker/staging health probe reading STATE_DIR/health.json
+  core/
+    agent.ts               Agent Core orchestrator: poll/event cycles, backoff, health.json
+    api.ts                 outbound HTTP(S) transport: register / report / events
+    config.ts              env config validation + API key handling
+    detection.ts           host identity discovery (OS, virt, VMID, IP, machine-id)
+    registry.ts            plugin lifecycle, capability→plugin map, scheduling
+    plugin.ts              abstract Plugin base class + PluginContext
+    cache.ts               shared per-plugin metric cache + capability resolution
+    event-engine.ts        state observation + threshold events
+    event-queue.ts         durable pending-event queue (atomic writes)
+    host.ts                container hostRoot path mapping (/proc, /sys, /etc)
+    logger.ts              leveled console logger
+  plugins/                 one folder per collector, each a single index.ts
+    linux/    |  docker/   |  proxmox/  |  sensors/  |  smart/  |  network/
+  types/
+    index.ts               shared types: Capability, PluginId, HostInfo, AgentReport, AgentEvent, PluginMeta
+  test/
+    api.test.ts            config validation + transport auth/error behavior
+    config.test.ts         HTTP fail-closed + key-file reload
+    event-queue.test.ts    durable queue persistence + file mode
+```
+
+## 3. Agent Core
+
+The Agent Core owns everything that is not data collection:
+
+- **Per-plugin scheduling** (`src/core/registry.ts`): each plugin declares `recommendedPollMs` and `recommendedEventMs`. The global 1 s tick (`src/core/agent.ts:63`) collects from plugins whose interval has elapsed via `collectDue()`.
+- **Shared metric cache** (`src/core/cache.ts`): one syscall feeds multiple consumers; the last `PluginData` per plugin is cached and served on demand by capability.
+- **Event engine** (`src/core/event-engine.ts`): `observeState()` emits events only on state transitions (first observation emits none); `observeThresholds()` fires warning/critical transitions.
+- **Durable delivery** (`src/core/event-queue.ts`): events persist to `STATE_DIR/pending-events.json` with atomic tmp+rename writes, mode `0600`; the queue is capped at 500 events and loaded at startup.
+- **Delta reporting** (`src/core/agent.ts:95`): only freshly collected plugin data is sent per cycle; the Core backend merges deltas into its view of the agent.
+- **Retry/backoff** (`src/core/agent.ts:169`): consecutive report failures back off exponentially (1 s → max 300 s) with jitter, up to 10 failures. Events use exponential backoff up to 300 s. Delivery failures retain the queue.
+- **Health state** (`src/core/agent.ts:118`): `STATE_DIR/health.json` records `checkedAt`, `lastSuccessAt`, `pollInterval`; `healthcheck.ts` exits 1 when stale (>120 s since check, or `lastSuccessAt` older than `max(600 s, 3×pollInterval)`).
+
+Plugins never perform HTTP, authentication, or retries — that responsibility is confined to the Agent Core (`src/core/plugin.ts:16`).
+
+## 4. Collectors (plugins)
+
+All six plugins register in `src/plugins/index.ts`. Detection at startup disables any plugin whose environment/tools are missing; capability reporting is therefore capability-based, and missing metrics are represented explicitly (`null` / empty) rather than fabricated.
+
+| Plugin | Capabilities | Poll | Event | Data sources |
+|--------|--------------|------|-------|--------------|
+| Linux | `cpu`, `memory`, `swap`, `filesystem`, `processes`, `packages`, `services`, `system_info` | 1 s | 5 s | `/proc/stat`, `/proc/meminfo`, `/proc/mounts`, `statfs`, `/proc/net/dev`, `dpkg`/`rpm`/`pacman`, `systemctl`, daemon detection via host `/proc/*/comm`, `os.cpus()` |
+| Docker | `containers`, `images`, `compose_projects` (also reports networks/volumes in data) | 1 s | 1 s | dockerode over `DOCKER_SOCKET`; per-container inspect+stats (1 s AbortController timeout), health/restart counts, Compose labels |
+| Proxmox VE | `node_telemetry`, `node_events`, `hardware_inventory`, `zfs_health`, `ceph_health` | 10 s | 15 s | sysfs thermal/hwmon, DMI/SMBIOS, `zpool list/status`, `ceph status --format json`, NUT `upsc`, `pvesh` node/cpuinfo. Node-local only — explicitly **not** VM/LXC inventory |
+| Sensors | `temperature`, `fan`, `voltage` | 5 s | 10 s | `sensors -j` (lm-sensors JSON) with sysfs `thermal_zone`/`hwmon` fallback |
+| SMART | `disk_health` | 10 min | 60 s | `lsblk` device discovery, `smartctl -a -j` (NVMe + ATA attribute parsing) with text fallback |
+| Network | `network_interfaces`, `gateway`, `dns`, `public_ip`, `latency`, `packet_loss` | 5 s | 10 s | `/sys/class/net`, `ip route`, `/etc/resolv.conf`, `ping`, external IP services (`api.ipify.org`, `ifconfig.me/ip`, `icanhazip.com`) with a 15 min cache |
+
+Ownership rule (README + Proxmox plugin header): Proxmox API stays authoritative for VM/LXC inventory, cluster, storage, snapshots, HA, backups, replication, task history. The agent owns node-local enrichment (temps, fans, SMART, packages, services, ZFS/Ceph node health, UPS, hardware inventory).
+
+## 5. Transport and protocol
+
+- **Direction:** outbound-only. The agent never opens inbound ports (README §Security; single-endpoint REST API).
+- **Transport:** plain JSON over HTTP(S) via the Node `http`/`https` module (`src/core/api.ts`), `Connection: close` and agent pooling disabled (avoids socket hang-ups on the Proxmox host). 30 s request timeout; responses capped at 1 MiB.
+- **Endpoints** (prefixed by `DASHBOARD_URL`, which must end in `/api`):
+  - `POST /agent/register` — host identity (hostId, hostName, ip, os, kernel, arch, hostType, hypervisor, machineId, …), `capabilities[]`, and the enabled plugin id list. Sends `X-Agent-Version`.
+  - `POST /agent/report` — full `AgentReport` envelope for initial report; thereafter delta reports (freshly collected `PluginData[]`). Sends `X-Agent-Version`.
+  - `POST /agent/events` — `{ hostId, events[] }` batches.
+- **Report envelope** (`AgentReport` in `src/types/index.ts`):
+  ```ts
+  { hostInfo: HostInfo; capabilities: Capability[]; plugins: PluginData[]; events: AgentEvent[]; reportedAt: number; agentVersion: string }
+  ```
+  `PluginData` = `{ plugin: PluginId; collectedAt: number; data: Record<string, unknown> }`.
+- **Versioning:** an `agentVersion` string is sent both as the `X-Agent-Version` header and inside the report envelope. There is currently **no numeric `protocolVersion` field** — the agent carries its own version, and compatibility is not negotiated. The Nexora architecture envelope (`protocolVersion`, `nodeId`, `capabilities`, `timestamp`, `payload`) is only partially matched (see §9).
+- **Reconnect/offline behavior:** exponential backoff with jitter keeps retrying; a failed registration is re-attempted on the next report cycle; events survive outages in the durable queue (idempotent per-event UUID, so a batch removed only after a 2xx response).
+
+## 6. Authentication and secrets
+
+- **Auth:** every request carries `X-Agent-Key`; `register`/`report` also carry `X-Agent-Version`.
+- **Key sources:** `API_KEY` env var, or `API_KEY_FILE` path re-read on every request (`src/core/config.ts:85`) to support rotation without restart. Installer writes the key to `/etc/homelab-agent/agent-api-key` mode `0600`; Docker uses a Swarm secret mounted at `/run/secrets/agent_api_key`.
+- **Fail-closed transport:** non-loopback HTTP is refused unless `ALLOW_INSECURE_HTTP=true` (`src/core/config.ts:58`). URL validation rejects credentials, query strings, fragments, and non-`/api` paths.
+- **No secrets in code or logs:** keys never appear in log lines; the installer validates key characters before writing.
+- **Hardening:** systemd unit uses `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=$STATE_DIR`, restricted address families, `UMask=0077`; Docker image runs as `node` with `read_only: true`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit`, `pids_limit`, `cpus`.
+
+## 7. Installation and deployment
+
+Two supported paths (see `install.sh` and `PRODUCTION.md`):
+
+- **Native systemd:**
+  1. Requires root, Node.js 24, and a clean checkout of a reviewed local tag (`--version TAG`); the installer refuses moving branches, dirty trees, and non-matching HEAD.
+  2. Builds the tag archive in staging (`npm ci` + `tsc` + `npm prune --omit=dev`) **before** stopping the running service.
+  3. Creates the `nexora-agent` system user, installs `dist/`, `node_modules/`, and `package.json` to `/opt/homelab-agent`.
+  4. Writes `/etc/homelab-agent/agent.env` (mode `0600`) and the API key file (mode `0600`), sets up `STATE_DIR=/var/lib/homelab-agent` (mode `0700`), and installs a sandboxed `homelab-agent.service` (see §6).
+- **Docker (compose):** multi-stage `node:24-bookworm-slim` image installing `curl`, `lm-sensors`, `vnstat`, `smartmontools`, `procps`, `iputils-ping`. Mounts host `/proc`, `/sys`, `/etc/os-release`, `/etc/machine-id` read-only at `HOST_ROOT=/host`; Docker socket is optional via the `docker-compose.docker.yml` overlay (requires `DOCKER_GID`). SMART device passthrough is documented but not default.
+
+## 8. Configuration
+
+All runtime configuration is environment variables (`.env`, systemd `EnvironmentFile`, or compose):
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `DASHBOARD_URL` | required | Must be a valid `http(s)://host/api` URL; no creds/query/fragment. |
+| `API_KEY` | required | Direct key; prefer `API_KEY_FILE` in production. |
+| `API_KEY_FILE` | empty | Secret file, re-read per request for rotation. |
+| `ALLOW_INSECURE_HTTP` | `false` | Explicit opt-in for private-LAN plaintext HTTP. |
+| `POLL_INTERVAL` | `2000` (code) / `10000` (installer) | Report throttle between successful emissions (ms). |
+| `EVENT_CHECK_INTERVAL` | `1000` (code) / `5000` (installer) | Event scheduler tick (ms). |
+| `HOST_ID` / `HOST_NAME` | auto-detected | Overrides for the registered identity. |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker plugin socket path. |
+| `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error`. |
+| `MAX_EVENTS_PER_REPORT` | `50` | Batches per `/agent/events` request. |
+| `HOST_ROOT` | `/` | Container mode: mount point of host `/proc`, `/sys`, `/etc`. |
+| `STATE_DIR` | `/var/lib/homelab-agent` | Durable event queue + health state. |
+
+## 9. Update mechanism
+
+- **No self-update / auto-deploy.** Updates are explicit operator actions: check out a reviewed tag with a clean tree, then run `sudo ./install.sh --version <tag> --dashboard-url … --api-key-file …`.
+- The installer archives the **tag** (never a branch), builds it in a staging dir, and only stops the running service after the new build succeeds; config (`/etc/homelab-agent`) and state (`/var/lib/homelab-agent`) are preserved across installs.
+- Key rotation is live: replacing the key file takes effect on the next request.
+
+## 10. Tests and build commands
+
+Run from the repository root:
+
+```bash
+npm ci
+npm run build        # tsc → dist/
+npm run typecheck    # tsc --noEmit
+npm run lint         # eslint src
+npm test             # node --import tsx --test src/test/**/*.test.ts
+```
+
+Baseline (verified on this snapshot): typecheck, lint, 8 tests, and build all pass. CI (`.github/workflows/ci.yml`) runs `lint`, `typecheck`, `test`, `build`, `npm audit --omit=dev`, and `docker build`.
+
+Current coverage is limited to three areas:
+- `api.test.ts` — config validation rejection paths and event transport auth/failure handling (real local HTTP server).
+- `config.test.ts` — fail-closed HTTP refusal and `API_KEY_FILE` reload.
+- `event-queue.test.ts` — durable queue persistence and file mode.
+
+There are no plugin collector unit tests; plugin behavior is validated in the field through auto-detection and graceful degradation.
+
+## 11. Core coupling
+
+- The agent’s world is exactly three endpoints under `DASHBOARD_URL` (`/agent/register`, `/agent/report`, `/agent/events`) plus the shared `X-Agent-Key` secret. No other Core API surface is touched.
+- Core is expected to merge agent data with the Proxmox API into a unified model; the frontend must not need to know the source. Data is requested by **capability**, which decouples Core’s data model from the agent’s internal plugin layout (`src/core/cache.ts:34`).
+- Explicit nullability is used where a sensor may be absent (e.g. `cpuTempC: number | null` in Sensors/Proxmox plugins, `SmartDrive` fields typed `number | null`), matching the "missing ≠ zero" rule.
+- The agent does **not** yet implement the recommended Nexora `protocolVersion` envelope field. Introducing it is a cross-repository protocol change: per PROTOCOL-GUIDELINES it must be documented, versioned, defaulted/backward-compatible, and tested on both Core and Agent before the shared `protocolVersion` becomes authoritative.
+- Outbound public-IP probing (external HTTP services) is a deliberate, documented exception to the otherwise Core-only outbound surface.
+
+## 12. Observations and gaps (documented only, no behavior changed)
+
+1. No numeric `protocolVersion` in the agent↔Core envelope — versioning is implicit via `agentVersion`. Cross-repo change required before protocol negotiation is added.
+2. Some failure values double as legitimate "no data" values in `NetworkPlugin` (`latency: -1`, `packetLoss: 100`) — distinguishable only by context, not by explicit absence semantics.
+3. `getPackageCount()` (`src/plugins/linux/index.ts`) runs full `dpkg -l`/`rpm -qa`/`pacman -Q` inventories on a 1 s poll with no cache — a potential CPU/IO cost on large package sets.
+4. Test suite has no plugin-level unit tests; collectors rely on field validation.
+5. Config defaults in code (`POLL_INTERVAL=2000`, `EVENT_CHECK_INTERVAL=1000`) differ from installer values (`10000` / `5000`) — intentional (code = min scheduling baseline, installer = recommended), but worth keeping in sync deliberately.
+6. Agent version string is duplicated in three places and should be single-sourced if versioning work proceeds.
