@@ -7,8 +7,7 @@ import { cacheGetAll } from './cache.js';
 import { registerAgent, reportMetrics, reportEvents } from './api.js';
 import { collectDue, checkEventsDue, getCapabilities, getCapabilityDetails } from './registry.js';
 import { loadEventQueue, saveEventQueue } from './event-queue.js';
-
-const AGENT_VERSION = '2.0.0';
+import { AGENT_VERSION } from './protocol.js';
 
 /**
  * The Agent Core orchestrates everything.
@@ -145,7 +144,7 @@ export class Agent {
       if (this.registered && Date.now() >= this.nextEventsAt && this.pendingEvents.length > 0) {
         // Peek at the batch without removing them yet
         const batch = this.pendingEvents.slice(0, this.config.maxEventsPerReport);
-        const ok = await reportEvents(this.config, this.hostInfo.hostId, batch);
+        const ok = await reportEvents(this.config, this.hostInfo, batch);
         if (ok) {
           this.eventFailures = 0;
           this.nextEventsAt = 0;

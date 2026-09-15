@@ -1,6 +1,6 @@
 {
   "name": "nexora-agent",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Nexora modular plugin-based system agent — collects host metrics, Docker, Proxmox, SMART, sensors and network data",
   "license": "GPL-3.0-or-later",
   "main": "dist/index.js",

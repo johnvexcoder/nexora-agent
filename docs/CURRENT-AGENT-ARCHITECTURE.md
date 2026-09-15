@@ -11,7 +11,7 @@ This document describes the repository as it works today. It is a point-in-time 
 - **Dependencies:**
   - Runtime: `dockerode` v5 (Docker socket client — the only runtime dependency).
   - Dev: `tsx`, `typescript`, `eslint`, `typescript-eslint`, `@types/*`.
-- **Version:** `2.0.0` (`package.json`); the same version is hard-coded in `src/index.ts:9` and `src/core/agent.ts:11`.
+- **Version:** `2.1.0` (`package.json`). Since TASK-027 the version is single-sourced: both `src/index.ts` (banner) and `src/core/agent.ts` (report envelope) import `AGENT_VERSION` from `src/core/protocol.ts`, which imports `package.json`.
 
 ## 2. Repository layout
 
@@ -83,7 +83,11 @@ Ownership rule (README + Proxmox plugin header): Proxmox API stays authoritative
   { hostInfo: HostInfo; capabilities: Capability[]; plugins: PluginData[]; events: AgentEvent[]; reportedAt: number; agentVersion: string }
   ```
   `PluginData` = `{ plugin: PluginId; collectedAt: number; data: Record<string, unknown> }`.
-- **Versioning:** an `agentVersion` string is sent both as the `X-Agent-Version` header and inside the report envelope. There is currently **no numeric `protocolVersion` field** — the agent carries its own version, and compatibility is not negotiated. The Nexora architecture envelope (`protocolVersion`, `nodeId`, `capabilities`, `timestamp`, `payload`) is only partially matched (see §9).
+- **Versioning:** wire protocol versioning (`src/core/protocol.ts`, `config.protocolVersion`).
+  - The agent defaults to the **v0 implicit format** — flat bodies, no `protocolVersion` field, no `X-Protocol-Version` header — so it stays compatible with the current Core deployment.
+  - **v1 is opt-in** via `PROTOCOL_VERSION=1`: requests gain an `X-Protocol-Version: 1` header and the unmodified body moves inside a versioned envelope (`protocolVersion`, `agentVersion`, `nodeId`, `hostname`, `mac` when present, `timestamp`, `payload`) per the shared contract in `nexora-workspace/docs/CORE-AGENT-PROTOCOL.md`.
+  - **Compatibility handling:** if the dashboard rejects a newer envelope shape (400/404/406/415/422/501), the transport downgrades once to v0 for the process lifetime and logs a warning (auth/5xx never downgrade). Config values the build cannot emit are rejected at startup.
+  - The agent version string is sent as `X-Agent-Version` on all three endpoints and inside the report envelope.
 - **Reconnect/offline behavior:** exponential backoff with jitter keeps retrying; a failed registration is re-attempted on the next report cycle; events survive outages in the durable queue (idempotent per-event UUID, so a batch removed only after a 2xx response).
 
 ## 6. Authentication and secrets
@@ -123,6 +127,7 @@ All runtime configuration is environment variables (`.env`, systemd `Environment
 | `MAX_EVENTS_PER_REPORT` | `50` | Batches per `/agent/events` request. |
 | `HOST_ROOT` | `/` | Container mode: mount point of host `/proc`, `/sys`, `/etc`. |
 | `STATE_DIR` | `/var/lib/homelab-agent` | Durable event queue + health state. |
+| `PROTOCOL_VERSION` | `0` | Wire protocol version (see §5). `0` = implicit v0 format (current Core). `1` = v1 envelope — requires a Core that parses v1. |
 
 ## 9. Update mechanism
 
@@ -142,12 +147,14 @@ npm run lint         # eslint src
 npm test             # node --import tsx --test src/test/**/*.test.ts
 ```
 
-Baseline (verified on this snapshot): typecheck, lint, 8 tests, and build all pass. CI (`.github/workflows/ci.yml`) runs `lint`, `typecheck`, `test`, `build`, `npm audit --omit=dev`, and `docker build`.
+Baseline (verified on this snapshot): typecheck, lint, 25 tests, and build all pass. CI (`.github/workflows/ci.yml`) runs `lint`, `typecheck`, `test`, `build`, `npm audit --omit=dev`, and `docker build`.
 
-Current coverage is limited to three areas:
-- `api.test.ts` — config validation rejection paths and event transport auth/failure handling (real local HTTP server).
-- `config.test.ts` — fail-closed HTTP refusal and `API_KEY_FILE` reload.
+Current coverage:
+- `api.test.ts` — config validation rejection paths, event transport auth/failure behavior, v0 flat bodies, v1 envelopes, and the automatic v0 downgrade against an older Core (real local HTTP server).
+- `config.test.ts` — fail-closed HTTP refusal, `API_KEY_FILE` reload, and `PROTOCOL_VERSION` parsing/validation.
 - `event-queue.test.ts` — durable queue persistence and file mode.
+- `capabilities.test.ts` / `plugin-availability.test.ts` — capability discovery and sensor availability.
+- `protocol.test.ts` — protocol constants and single-source version consistency.
 
 There are no plugin collector unit tests; plugin behavior is validated in the field through auto-detection and graceful degradation.
 
@@ -156,14 +163,14 @@ There are no plugin collector unit tests; plugin behavior is validated in the fi
 - The agent’s world is exactly three endpoints under `DASHBOARD_URL` (`/agent/register`, `/agent/report`, `/agent/events`) plus the shared `X-Agent-Key` secret. No other Core API surface is touched.
 - Core is expected to merge agent data with the Proxmox API into a unified model; the frontend must not need to know the source. Data is requested by **capability**, which decouples Core’s data model from the agent’s internal plugin layout (`src/core/cache.ts:34`).
 - Explicit nullability is used where a sensor may be absent (e.g. `cpuTempC: number | null` in Sensors/Proxmox plugins, `SmartDrive` fields typed `number | null`), matching the "missing ≠ zero" rule.
-- The agent does **not** yet implement the recommended Nexora `protocolVersion` envelope field. Introducing it is a cross-repository protocol change: per PROTOCOL-GUIDELINES it must be documented, versioned, defaulted/backward-compatible, and tested on both Core and Agent before the shared `protocolVersion` becomes authoritative.
+- The agent implements the shared protocol versioning contract (TASK-027): default v0 (implicit format the current Core understands), opt-in v1 envelope via `PROTOCOL_VERSION`, and automatic downgrade when an older Core rejects the newer envelope. The Core-side v1 parser (Phase 3 in the workspace checklist) is the remaining cross-repository step before `PROTOCOL_VERSION=1` is safe to enable fleet-wide.
 - Outbound public-IP probing (external HTTP services) is a deliberate, documented exception to the otherwise Core-only outbound surface.
 
 ## 12. Observations and gaps (documented only, no behavior changed)
 
-1. No numeric `protocolVersion` in the agent↔Core envelope — versioning is implicit via `agentVersion`. Cross-repo change required before protocol negotiation is added.
+1. ~~No numeric `protocolVersion` in the agent↔Core envelope — versioning is implicit via `agentVersion`.~~ **Addressed in TASK-027:** protocol versioning is implemented (`src/core/protocol.ts`, `PROTOCOL_VERSION`, v1 envelope + `X-Protocol-Version`, automatic downgrade against older Cores); default remains v0 for current-Core compatibility.
 2. ~~Some failure values double as legitimate "no data" values in `NetworkPlugin` (`latency: -1`, `packetLoss: 100`) — distinguishable only by context, not by explicit absence semantics.~~ **Addressed in TASK-026:** `latency`/`packetLoss` are now `null` when there is no default route or no read was obtained, and `gateway`/`latency`/`packet_loss` are only advertised as capabilities when a default route exists.
 3. `getPackageCount()` (`src/plugins/linux/index.ts`) runs full `dpkg -l`/`rpm -qa`/`pacman -Q` inventories on a 1 s poll with no cache — a potential CPU/IO cost on large package sets.
 4. Test suite has no plugin-level unit tests; collectors rely on field validation. (Note: TASK-026 added capability-discovery and sensor-availability tests in `src/test/capabilities.test.ts` and `src/test/plugin-availability.test.ts`.)
 5. Config defaults in code (`POLL_INTERVAL=2000`, `EVENT_CHECK_INTERVAL=1000`) differ from installer values (`10000` / `5000`) — intentional (code = min scheduling baseline, installer = recommended), but worth keeping in sync deliberately.
-6. Agent version string is duplicated in three places and should be single-sourced if versioning work proceeds.
+6. ~~Agent version string is duplicated in three places.~~ **Addressed in TASK-027:** single-sourced in `src/core/protocol.ts` (imports `package.json`), used by `src/index.ts` and `src/core/agent.ts`. The Proxmox plugin still declares its own `2.0.0` plugin version (plugin-scoped, unrelated to the agent version).

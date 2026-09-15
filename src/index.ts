@@ -5,13 +5,12 @@ import { setHostRootPath } from './core/host.js';
 import { initPlugins } from './core/registry.js';
 import { Agent } from './core/agent.js';
 import { registerAllPlugins } from './plugins/index.js';
-
-const VERSION = '2.0.0';
+import { AGENT_VERSION } from './core/protocol.js';
 
 async function main() {
   console.log(`
   ╔═══════════════════════════════════════╗
-  ║   Nexora Agent v${VERSION}              ║
+  ║   Nexora Agent v${AGENT_VERSION}              ║
   ║   Modular Plugin-Based Architecture   ║
   ╚═══════════════════════════════════════╝
 `);
@@ -22,6 +21,7 @@ async function main() {
 
   log.info('main', `Dashboard: ${config.dashboardUrl}`);
   log.info('main', `Poll interval: ${config.pollInterval}ms`);
+  log.info('main', `Protocol version: ${config.protocolVersion}`);
 
   // Register all plugins before detection
   registerAllPlugins();

@@ -16,10 +16,15 @@ Every request carries:
 
 ```
 X-Agent-Key: hl_{...}      # required auth, matches Core agents.api_key_hash
-X-Agent-Version: 2.0.0     # agent software version (duplicated with agentVersion in report body)
+X-Agent-Version: 2.1.0     # agent software version (single-sourced, see below)
+X-Protocol-Version: N      # ONLY when protocol version > 0 (v1 envelope)
 ```
 
-There is currently **no numeric `protocolVersion`** — this is the v0 implicit format.
+The agent defaults to the **v0 implicit format** (no `protocolVersion` field, no
+`X-Protocol-Version` header) so it keeps working against the current Core
+deployment. v1 is opt-in via `PROTOCOL_VERSION=1` and must only be enabled once
+the Core can parse v1 envelopes (see "Versioning"). The agent software version
+is single-sourced in `src/core/protocol.ts` (imported from `package.json`).
 
 ### Report envelope (`AgentReport`, `src/types/index.ts`)
 
@@ -31,7 +36,7 @@ There is currently **no numeric `protocolVersion`** — this is the v0 implicit 
   plugins: PluginData[];                 // { plugin, collectedAt, data: Record<string, unknown> }
   events: AgentEvent[];                  // usually [] on the report; events flush via /agent/events
   reportedAt: number;
-  agentVersion: string;                  // "2.0.0", duplicated in X-Agent-Version header
+  agentVersion: string;                  // "2.1.0", duplicated in X-Agent-Version header
 }
 ```
 
@@ -107,9 +112,42 @@ double as legitimate "no data" values and cannot be distinguished by context.
 The v0 format is implicit (derived from `agentVersion`). Nexora defines a
 versioned target contract:
 
-- **v1** adds `protocolVersion: 1` to the envelope plus an `X-Protocol-Version: 1` header, and nests the existing body fields inside a `payload` object. Same shapes, no field changes.
-- Adoption is incremental and backward-compatible: the Core accepts v0 for at least one major release after v1 ships, and must not break on requests without a `protocolVersion`.
-- `AgentReport.protocolVersion?: number` is reserved in the type system (see `src/types/index.ts`). Sending it is a separate, later shipping step so existing Core deployments are untouched.
+- **v0 (default)** — implicit format: flat bodies, no `protocolVersion` field,
+  no `X-Protocol-Version` header. This is what the current Core deployment
+  understands, so the agent ships with `PROTOCOL_VERSION=0` (the default) to
+  stay migration-compatible.
+- **v1 (opt-in)** — `PROTOCOL_VERSION=1` adds an `X-Protocol-Version: 1` header
+  and wraps the otherwise unchanged request body inside a versioned envelope:
+
+  ```json
+  {
+    "protocolVersion": 1,
+    "agentVersion": "2.1.0",
+    "nodeId": "<hostId>",
+    "hostname": "<hostName>",
+    "mac": "<mac address, only when present>",
+    "timestamp": 1234567890,
+    "payload": { "hostId": "...", "capabilities": [...] }
+  }
+  ```
+
+  For `register` and `report` the payload is exactly the v0 body; for `events`
+  it is `{ hostId, events[] }`. Same shapes, no field changes. Enabling v1
+  requires a Core that parses v1 (see the shared contract checklist) — the
+  Core absent a `protocolVersion` continues to treat requests as v0.
+- **Automatic downgrade (compatibility handling).** When the configured
+  protocol version is newer than v0 and the dashboard rejects the envelope
+  shape with a schema/version status (400/404/406/415/422/501), the agent
+  downgrades once to v0 and keeps sending v0 for the process lifetime, logging
+  a warning. Auth failures (401/403) and server errors (5xx) never trigger a
+  downgrade. Upgrade the Core first (Phase 3), then flip agents to v1 and
+  restart them to re-enable the newer envelope.
+- Setting `PROTOCOL_VERSION` to a value the current build cannot emit is
+  rejected at startup (must be in `SUPPORTED_PROTOCOL_VERSIONS`), so a typo can
+  never silently negotiate a wrong format.
+
+The `AgentReport.protocolVersion?: number` field stays reserved (never emitted);
+in v1 the version lives in the transport envelope, not inside `payload`.
 
 See `docs/CURRENT-AGENT-ARCHITECTURE.md` §5, §9, §12 for the audit notes that
 motivate this contract.

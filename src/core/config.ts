@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, isSupportedProtocolVersion } from './protocol.js';
 
 export interface AgentConfig {
   dashboardUrl: string;
@@ -14,6 +15,8 @@ export interface AgentConfig {
   apiKeyFile: string;
   allowInsecureHttp: boolean;
   stateDir: string;
+  /** Wire protocol version (see src/core/protocol.ts). Defaults to v0 for current-Core compatibility. */
+  protocolVersion: number;
 }
 
 const DEFAULTS: Partial<AgentConfig> = {
@@ -79,6 +82,7 @@ export function loadConfig(): AgentConfig {
     maxEventsPerReport: num('MAX_EVENTS_PER_REPORT', DEFAULTS.maxEventsPerReport!),
     hostRoot: env('HOST_ROOT') || DEFAULTS.hostRoot!,
     stateDir: env('STATE_DIR') || DEFAULTS.stateDir!,
+    protocolVersion: protocolVersion(),
   };
 }
 
@@ -113,4 +117,21 @@ function bool(key: string, fallback: boolean): boolean {
   if (raw === undefined || raw === '') return fallback;
   if (!['true', 'false'].includes(raw.toLowerCase())) throw new Error(`${key} must be true or false`);
   return raw.toLowerCase() === 'true';
+}
+
+/**
+ * Wire protocol version. Unset → v0 (backward compatible with the current
+ * Core). Explicit values must be integer protocol versions this build can
+ * emit, so a typo or an unsupported version fails fast instead of mis-
+ * negotiating silently.
+ */
+function protocolVersion(): number {
+  const raw = process.env.PROTOCOL_VERSION;
+  if (raw === undefined || raw === '') return DEFAULT_PROTOCOL_VERSION;
+  const version = Number(raw);
+  if (!Number.isInteger(version)) throw new Error('PROTOCOL_VERSION must be an integer');
+  if (!isSupportedProtocolVersion(version)) {
+    throw new Error(`PROTOCOL_VERSION ${version} is not supported by this agent (supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')})`);
+  }
+  return version;
 }

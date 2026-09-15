@@ -36,3 +36,31 @@ test('loads and reloads an explicitly permitted LAN key file', async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('defaults PROTOCOL_VERSION to 0 for current-Core compatibility', () => {
+  process.env.DASHBOARD_URL = 'http://127.0.0.1:3000/api';
+  process.env.API_KEY = 'hl_test';
+  delete process.env.API_KEY_FILE;
+  delete process.env.PROTOCOL_VERSION;
+  assert.equal(loadConfig().protocolVersion, 0);
+});
+
+test('accepts a supported PROTOCOL_VERSION', () => {
+  process.env.DASHBOARD_URL = 'http://127.0.0.1:3000/api';
+  process.env.API_KEY = 'hl_test';
+  delete process.env.API_KEY_FILE;
+  process.env.PROTOCOL_VERSION = '1';
+  assert.equal(loadConfig().protocolVersion, 1);
+});
+
+test('rejects unsupported PROTOCOL_VERSION values', () => {
+  process.env.DASHBOARD_URL = 'http://127.0.0.1:3000/api';
+  process.env.API_KEY = 'hl_test';
+  delete process.env.API_KEY_FILE;
+  process.env.PROTOCOL_VERSION = '2';
+  assert.throws(() => loadConfig(), /PROTOCOL_VERSION 2 is not supported/);
+  process.env.PROTOCOL_VERSION = '1.5';
+  assert.throws(() => loadConfig(), /PROTOCOL_VERSION must be an integer/);
+  process.env.PROTOCOL_VERSION = 'v1';
+  assert.throws(() => loadConfig(), /PROTOCOL_VERSION must be an integer/);
+});

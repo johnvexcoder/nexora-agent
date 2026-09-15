@@ -8,7 +8,7 @@
 
 Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware sensors, SMART disk health, and network data — then reports securely to Nexora Core.
 
-**v2.0.0**
+**v2.1.0**
 
 [![Node 24](https://img.shields.io/static/v1?style=for-the-badge&label=Node%2024%20LTS&message=TypeScript&color=34D399)](https://nodejs.org)
 [![Plugins](https://img.shields.io/static/v1?style=for-the-badge&label=Plugins&message=6%20modular&color=34D399)](src/plugins)
@@ -307,6 +307,7 @@ All configuration happens via environment variables (set in `.env` or systemd en
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket path |
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `MAX_EVENTS_PER_REPORT` | `50` | Max events per report batch |
+| `PROTOCOL_VERSION` | `0` | Wire protocol version. `0` = v0 implicit format (current Core). `1` = explicit v1 envelope (`payload` + `X-Protocol-Version`) — requires a Core that parses v1 |
 
 ---
 

@@ -1,7 +1,8 @@
 import http from 'node:http';
 import https from 'node:https';
 import { currentApiKey, type AgentConfig } from './config.js';
-import type { AgentReport, AgentEvent } from '../types/index.js';
+import type { AgentReport, AgentEvent, HostInfo } from '../types/index.js';
+import { AGENT_VERSION, PROTOCOL_V0, SUPPORTED_PROTOCOL_VERSIONS } from './protocol.js';
 import { log } from './logger.js';
 
 /**
@@ -68,81 +69,178 @@ function postJson(
   });
 }
 
+/**
+ * Effective protocol version actually spoken on the wire, once the agent has
+ * been forced to downgrade by a Core that rejected a newer envelope.
+ * `undefined` means the configured version is used.
+ */
+let protocolVersionOverride: number | undefined;
+
+/**
+ * Resolve the wire protocol version. The override persists for the process
+ * lifetime so a one-time downgrade is not retried on every polling cycle.
+ */
+function effectiveProtocolVersion(config: AgentConfig): number {
+  return protocolVersionOverride ?? config.protocolVersion;
+}
+
+/**
+ * Status codes that indicate the dashboard rejected the envelope (schema or
+ * version) rather than the request contents or credentials. These trigger a
+ * one-time downgrade when the agent is speaking a newer protocol than the
+ * Core understands. Auth failures (401/403) and server errors (5xx) never
+ * downgrade.
+ */
+const ENVELOPE_REJECT_STATUS = new Set([400, 404, 406, 415, 422, 501]);
+
+/**
+ * Downgrade to the highest supported version below `current`. Called only
+ * when a downgrade path exists.
+ */
+function downgradeProtocolVersion(current: number): number {
+  let fallback = PROTOCOL_V0;
+  for (const version of SUPPORTED_PROTOCOL_VERSIONS) {
+    if (version < current && version > fallback) fallback = version;
+  }
+  protocolVersionOverride = fallback;
+  log.warn('api', `Dashboard rejected protocol v${current}; downgrading to v${fallback} — upgrade Core to restore v${current}`);
+  return fallback;
+}
+
+/**
+ * v0 bodies are sent as-is (backward compatible). Newer versions wrap the
+ * same body in the versioned envelope defined by the shared protocol
+ * contract: protocolVersion, agentVersion, nodeId, hostname, mac (optional),
+ * timestamp, payload.
+ */
+function buildEnvelope(version: number, hostInfo: HostInfo, payload: unknown, timestamp: number): unknown {
+  if (version <= PROTOCOL_V0) return payload;
+  return {
+    protocolVersion: version,
+    agentVersion: AGENT_VERSION,
+    nodeId: hostInfo.hostId,
+    hostname: hostInfo.hostName,
+    ...(hostInfo.mac ? { mac: hostInfo.mac } : {}),
+    timestamp,
+    payload,
+  };
+}
+
+function buildHeaders(config: AgentConfig, version: number): Record<string, string> {
+  return {
+    'X-Agent-Key': currentApiKey(config),
+    'X-Agent-Version': AGENT_VERSION,
+    ...(version > PROTOCOL_V0 ? { 'X-Protocol-Version': String(version) } : {}),
+  };
+}
+
+interface SendResult {
+  ok: boolean;
+  status: number;
+  /** Response body when the dashboard responded non-2xx. */
+  body: string;
+  /** Transport error message, when the request never got a response. */
+  error?: string;
+  /** Protocol version used for the transmission. */
+  protocolVersion: number;
+}
+
+/**
+ * Push a payload to the Core under the active protocol version. When the
+ * dashboard rejects a newer envelope shape (older Core during migration),
+ * the agent downgrades once and retries, preserving compatibility.
+ */
+async function send(
+  config: AgentConfig,
+  hostInfo: HostInfo,
+  path: string,
+  payload: unknown,
+  timestamp: number,
+): Promise<SendResult> {
+  let version = effectiveProtocolVersion(config);
+  let last: SendResult | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await postJson(
+        `${config.dashboardUrl}${path}`,
+        buildHeaders(config, version),
+        buildEnvelope(version, hostInfo, payload, timestamp),
+      );
+      if (res.ok || !ENVELOPE_REJECT_STATUS.has(res.status) || version <= PROTOCOL_V0) {
+        return { ok: res.ok, status: res.status, body: res.body, protocolVersion: version };
+      }
+      version = downgradeProtocolVersion(version);
+    } catch (err) {
+      last = { ok: false, status: 0, body: '', error: (err as Error).message, protocolVersion: version };
+      break;
+    }
+  }
+  return last ?? { ok: false, status: 0, body: '', protocolVersion: version };
+}
+
 export async function registerAgent(
   config: AgentConfig,
   report: AgentReport,
 ): Promise<boolean> {
-  const url = `${config.dashboardUrl}/agent/register`;
-  try {
-    const res = await postJson(url, {
-      'X-Agent-Key': currentApiKey(config),
-      'X-Agent-Version': report.agentVersion,
-      ...(report.protocolVersion !== undefined ? { 'X-Protocol-Version': String(report.protocolVersion) } : {}),
-    }, {
-      hostId: report.hostInfo.hostId,
-      hostName: report.hostInfo.hostName,
-      ip: report.hostInfo.ip,
-      os: report.hostInfo.os,
-      osId: report.hostInfo.osId,
-      kernel: report.hostInfo.kernel,
-      arch: report.hostInfo.arch,
-      hostType: report.hostInfo.hostType,
-      hypervisor: report.hostInfo.hypervisor,
-      platform: report.hostInfo.platform,
-      manufacturer: report.hostInfo.manufacturer,
-      product: report.hostInfo.product,
-      machineId: report.hostInfo.machineId,
-      capabilities: report.capabilities,
-      capabilityDetails: report.capabilityDetails,
-      plugins: report.plugins.map((p) => p.plugin),
-    });
-    if (!res.ok) {
-      log.error('api', `Register failed ${res.status}: ${res.body}`);
-      return false;
-    }
+  const payload = {
+    hostId: report.hostInfo.hostId,
+    hostName: report.hostInfo.hostName,
+    ip: report.hostInfo.ip,
+    os: report.hostInfo.os,
+    osId: report.hostInfo.osId,
+    kernel: report.hostInfo.kernel,
+    arch: report.hostInfo.arch,
+    hostType: report.hostInfo.hostType,
+    hypervisor: report.hostInfo.hypervisor,
+    platform: report.hostInfo.platform,
+    manufacturer: report.hostInfo.manufacturer,
+    product: report.hostInfo.product,
+    machineId: report.hostInfo.machineId,
+    capabilities: report.capabilities,
+    capabilityDetails: report.capabilityDetails,
+    plugins: report.plugins.map((p) => p.plugin),
+  };
+  const res = await send(config, report.hostInfo, '/agent/register', payload, Date.now());
+  if (res.ok) {
     log.info('api', 'Registered with dashboard');
     return true;
-  } catch (err) {
-    log.error('api', `Register failed: ${(err as Error).message}`);
-    return false;
   }
+  if (res.error) {
+    log.error('api', `Register failed: ${res.error}`);
+  } else {
+    log.error('api', `Register failed ${res.status}: ${res.body}`);
+  }
+  return false;
 }
 
 export async function reportMetrics(
   config: AgentConfig,
   report: AgentReport,
 ): Promise<boolean> {
-  const url = `${config.dashboardUrl}/agent/report`;
-  try {
-    const res = await postJson(url, {
-      'X-Agent-Key': currentApiKey(config),
-      'X-Agent-Version': report.agentVersion,
-      ...(report.protocolVersion !== undefined ? { 'X-Protocol-Version': String(report.protocolVersion) } : {}),
-    }, report);
-    if (!res.ok) {
-      log.error('api', `Report failed ${res.status}: ${res.body}`);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    log.error('api', `Report failed: ${(err as Error).message}`);
-    return false;
+  const res = await send(config, report.hostInfo, '/agent/report', report, report.reportedAt);
+  if (res.ok) return true;
+  if (res.error) {
+    log.error('api', `Report failed: ${res.error}`);
+  } else {
+    log.error('api', `Report failed ${res.status}: ${res.body}`);
   }
+  return false;
 }
 
 export async function reportEvents(
   config: AgentConfig,
-  hostId: string,
+  hostInfo: HostInfo,
   events: AgentEvent[],
 ): Promise<boolean> {
   if (events.length === 0) return true;
-  const url = `${config.dashboardUrl}/agent/events`;
-  try {
-    const res = await postJson(url, {
-      'X-Agent-Key': currentApiKey(config),
-    }, { hostId, events });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  const res = await send(config, hostInfo, '/agent/events', { hostId: hostInfo.hostId, events }, Date.now());
+  return res.ok;
+}
+
+/**
+ * Reset the protocol fallback override. Test-only: a running agent never
+ * calls this; the override is meant to last for the process lifetime.
+ */
+export function resetProtocolFallback(): void {
+  protocolVersionOverride = undefined;
 }
