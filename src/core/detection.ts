@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 const execAsync = promisify(exec);
 import crypto from 'node:crypto';
 import type { HostInfo, HostType } from '../types/index.js';
+import { deriveHostId } from './identity.js';
 import { log } from './logger.js';
 import { hostPath } from './host.js';
 
@@ -185,13 +186,13 @@ async function getLocalIp(): Promise<string> {
   return '127.0.0.1';
 }
 
-function getMachineId(): string {
+export function getMachineId(): string {
   // Prefer /etc/machine-id (systemd), fall back to /var/lib/dbus/machine-id
   let id = tryRead('/etc/machine-id');
   if (!id) id = tryRead('/var/lib/dbus/machine-id');
-  
-  // Cloned VMs often share the same /etc/machine-id. 
-  // To guarantee uniqueness, always hash it with the hostname and MAC address.
+
+  // Cloned VMs often share the same /etc/machine-id.
+  // Hash it with the hostname and MAC address so identical clones diverge.
   const hostname = os.hostname();
   const mac = getMacAddress();
   return crypto.createHash('sha256').update(`${id || 'no-id'}:${hostname}:${mac}`).digest('hex').slice(0, 32);
@@ -230,7 +231,7 @@ export async function detectHost(hostId: string, hostName: string): Promise<Host
   const bios = tryRead('/sys/class/dmi/id/bios_version');
 
   const info: HostInfo = {
-    hostId: hostId || `agent-${machineId.slice(0, 12)}`,
+    hostId: hostId || deriveHostId(machineId),
     hostName: hostName || os.hostname(),
     hostname: os.hostname(),
     machineId,

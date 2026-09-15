@@ -96,7 +96,7 @@ test('default v0 transport sends flat bodies and no protocol header', async () =
     const port = await listen(server);
     const config = loadConfigWithEnv(port);
     assert.equal(config.protocolVersion, PROTOCOL_V0);
-    assert.equal(await registerAgent(config, report), true);
+    assert.equal((await registerAgent(config, report)).ok, true);
     assert.equal(await reportMetrics(config, report), true);
     assert.equal(await reportEvents(config, hostInfo, [event]), true);
 
@@ -126,7 +126,7 @@ test('v1 transport wraps payloads in the versioned envelope and sends X-Protocol
     const port = await listen(server);
     const config = loadConfigWithEnv(port, { PROTOCOL_VERSION: '1' });
     assert.equal(config.protocolVersion, PROTOCOL_V1);
-    assert.equal(await registerAgent(config, report), true);
+    assert.equal((await registerAgent(config, report)).ok, true);
     assert.equal(await reportMetrics(config, report), true);
     assert.equal(await reportEvents(config, hostInfo, [event]), true);
 
@@ -175,7 +175,7 @@ test('dashboard that rejects v1 envelope makes the agent downgrade to v0 and per
     const config = loadConfigWithEnv(port, { PROTOCOL_VERSION: '1' });
 
     // First register: rejected at v1 → downgraded v0 retry succeeds.
-    assert.equal(await registerAgent(config, report), true);
+    assert.equal((await registerAgent(config, report)).ok, true);
     assert.equal(seen[0].header, '1');
     assert.equal(seen[1].header, undefined);
     assert.equal((seen[1].body as Record<string, unknown>).hostId, 'host-1');
@@ -201,7 +201,7 @@ test('authentication rejection does not trigger a protocol downgrade', async () 
   try {
     const port = await listen(server);
     const config = loadConfigWithEnv(port, { PROTOCOL_VERSION: '1' });
-    assert.equal(await registerAgent(config, report), false);
+    assert.equal((await registerAgent(config, report)).ok, false);
     assert.equal(seen, 1, 'no retry on auth failure');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -229,6 +229,61 @@ test('transport sends events to /api with authentication and handles failures', 
     assert.equal(seen, 2);
   } finally {
     process.env = previous;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('registerAgent surfaces the canonical hostId echoed by the dashboard', async () => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, agentId: 7, hostId: 'canonical-node' }));
+  });
+  try {
+    const port = await listen(server);
+    const config = loadConfigWithEnv(port);
+    const result = await registerAgent(config, report);
+    assert.equal(result.ok, true);
+    assert.equal(result.echoedHostId, 'canonical-node');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('registerAgent yields no echoed hostId for a non-JSON success body', async () => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+  });
+  try {
+    const port = await listen(server);
+    const config = loadConfigWithEnv(port);
+    const result = await registerAgent(config, report);
+    assert.equal(result.ok, true);
+    assert.equal(result.echoedHostId, undefined);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('registerAgent reports a 409 identity conflict without a protocol downgrade', async () => {
+  let seen = 0;
+  const server = http.createServer((req, res) => {
+    seen++;
+    req.resume();
+    res.writeHead(409, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  try {
+    const port = await listen(server);
+    const config = loadConfigWithEnv(port, { PROTOCOL_VERSION: '1' });
+    const result = await registerAgent(config, report);
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 409);
+    assert.equal(result.echoedHostId, undefined);
+    assert.equal(seen, 1, '409 is a conflict, not an envelope rejection — no version downgrade retry');
+  } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

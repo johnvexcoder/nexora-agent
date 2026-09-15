@@ -8,7 +8,7 @@ Source of truth: `nexora-workspace/docs/CORE-AGENT-PROTOCOL.md`
 The Agent is strictly outbound. It talks to exactly three endpoints under
 `DASHBOARD_URL` (which must end in `/api`):
 
-1. `POST /agent/register` — host identity + `capabilities[]` + enabled plugin ids.
+1. `POST /agent/register` — host identity + `capabilities[]` + enabled plugin ids. On success the dashboard echoes the canonical `hostId` in the response body; the agent adopts it when safe (see "Node identity").
 2. `POST /agent/report` — telemetry. Full `AgentReport` on first boot, delta reports (only freshly collected `PluginData[]`) afterwards.
 3. `POST /agent/events` — `{ hostId, events[] }` batches.
 
@@ -96,8 +96,44 @@ double as legitimate "no data" values and cannot be distinguished by context.
 - Delta reporting: only freshly collected plugin data is transmitted; the Core merges deltas.
 - Durable event queue: `STATE_DIR/pending-events.json`, atomic tmp+rename, mode `0600`, capped at 500 events; events are removed only after a 2xx `/agent/events` response.
 - Exponential backoff with jitter (1 s → max 300 s, cap 10 failures) for reports and events.
-- Failed registration is retried on the next report cycle.
+- Failed registration is retried on the next report cycle; an identity conflict (`409`) rotates a non-pinned identity once (see "Node identity").
 - Health state persisted to `STATE_DIR/health.json`; `healthcheck.ts` fails when stale.
+
+## Node identity (TASK-028)
+
+The agent resolves its node identity once at startup and persists it to
+`STATE_DIR/node-id.json` (mode `0600`, atomic tmp+rename), so a host keeps the
+same identity across restarts even when its machine-id, hostname or MAC
+address changes (renames, NIC replacement, container recreation).
+
+Resolution order (first match wins):
+
+1. **`HOST_ID` env** — operator pin. Authoritative while set and also
+   persisted, so removing the variable later does not silently change the
+   identity. Unsafe values (control characters, quotes/backslashes, >128
+   chars) fail fast at startup.
+2. **`STATE_DIR/node-id.json`** — identity persisted by a previous run,
+   discarded and re-derived if corrupted.
+3. **Derived default** `agent-<machine-[0..12]>` (the historical derivation),
+   persisted on first run.
+
+Registration keeps the identity aligned with the provisioned Core node:
+
+- **Adoption.** The Core authenticates agents by API key and owns the
+  canonical `host_id` of the provisioned agent row. A successful
+  `POST /agent/register` response echoes that `hostId`; a non-pinned identity
+  from a derived/rotated source adopts it once (persisted as source `core`),
+  so the agent matches the provisioned node and the `/agent/events`
+  `agent_identity_mismatch` (403) guard never fires.
+- **Rotation.** If registration is rejected with `409 Conflict` (identity
+  already claimed), a non-pinned agent rotates to a fresh random identity once
+  per process and re-registers immediately, so cloned hosts never flap on the
+  same conflicting `hostId`.
+
+`HOST_ID`-pinned identities are never adopted or rotated automatically; a
+pinned conflict must be fixed by re-provisioning the Core agent.
+Persistence/rotation/adoption are agent-side only — the v0 wire format is
+unchanged.
 
 ## Security
 

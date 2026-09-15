@@ -4,7 +4,8 @@ import type { AgentConfig } from './config.js';
 import type { HostInfo, AgentReport, AgentEvent, PluginData } from '../types/index.js';
 import { log } from './logger.js';
 import { cacheGetAll } from './cache.js';
-import { registerAgent, reportMetrics, reportEvents } from './api.js';
+import { registerAgent, reportMetrics, reportEvents, type AgentRegisterResult } from './api.js';
+import { persistNodeIdentity, rotateNodeIdentity, shouldAdoptCoreIdentity, type NodeIdentity } from './identity.js';
 import { collectDue, checkEventsDue, getCapabilities, getCapabilityDetails } from './registry.js';
 import { loadEventQueue, saveEventQueue } from './event-queue.js';
 import { AGENT_VERSION } from './protocol.js';
@@ -21,6 +22,7 @@ import { AGENT_VERSION } from './protocol.js';
 export class Agent {
   private config: AgentConfig;
   private hostInfo!: HostInfo;
+  private identity: NodeIdentity;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private eventTimer: ReturnType<typeof setInterval> | null = null;
   private pendingEvents: AgentEvent[] = [];
@@ -33,9 +35,12 @@ export class Agent {
   private eventFailures = 0;
   private lastSuccessAt = 0;
   private stopping = false;
+  /** Guards the identity-rotation recovery so a conflicting registration rotates at most once per process. */
+  private identityRotated = false;
 
-  constructor(config: AgentConfig) {
+  constructor(config: AgentConfig, identity: NodeIdentity) {
     this.config = config;
+    this.identity = identity;
   }
 
   async start(hostInfo: HostInfo): Promise<void> {
@@ -47,7 +52,8 @@ export class Agent {
 
     // Initial collection + registration
     const report = await this.buildReport();
-    this.registered = await registerAgent(this.config, report);
+    const { registered } = await this.registerWithRecovery(report);
+    this.registered = registered;
     if (this.registered) {
       log.info('agent', 'Registration successful');
     } else {
@@ -96,7 +102,8 @@ export class Agent {
       if (Date.now() < this.nextReportAt) return;
 
       if (!this.registered) {
-        this.registered = await registerAgent(this.config, report);
+        const { registered } = await this.registerWithRecovery(report);
+        this.registered = registered;
         if (!this.registered) { this.scheduleReportRetry(); return; }
       }
 
@@ -171,6 +178,49 @@ export class Agent {
     const jitterMs = Math.floor(Math.random() * Math.max(250, baseMs * 0.2));
     this.nextReportAt = Date.now() + baseMs + jitterMs;
     log.warn('agent', `Dashboard reporting paused for ${Math.ceil((baseMs + jitterMs) / 1000)}s after ${this.reportFailures} consecutive failure(s)`);
+  }
+
+  /**
+   * Register with the dashboard, recovering from identity conflicts:
+   *
+   *   1. 409 (node identity already claimed): a non-pinned identity rotates
+   *      to a fresh id once per process and registration is retried
+   *      immediately, so cloned hosts never flap on the same conflict.
+   *   2. Success that echoes a canonical hostId: adopted when safe, keeping
+   *      the agent aligned with the provisioned Core node (also prevents the
+   *      events endpoint's `agent_identity_mismatch` 403 from firing).
+   */
+  private async registerWithRecovery(report: AgentReport): Promise<{ registered: boolean }> {
+    let reg = await registerAgent(this.config, report);
+    if (!reg.ok && reg.status === 409 && !this.identity.pinned && !this.identityRotated) {
+      this.identityRotated = true;
+      const nodeId = rotateNodeIdentity();
+      this.identity = { nodeId, source: 'rotated', pinned: false, persistedAt: Date.now() };
+      try {
+        await persistNodeIdentity(this.config.stateDir, this.identity);
+      } catch (err) {
+        log.warn('identity', `Unable to persist rotated node identity: ${(err as Error).message}`);
+      }
+      log.error('identity', `Dashboard rejected node identity "${this.hostInfo.hostId}" as already in use (409). Rotated to fresh identity "${nodeId}". Re-provision the template if this host was cloned.`);
+      this.hostInfo.hostId = nodeId;
+      reg = await registerAgent(this.config, report);
+    }
+    await this.maybeAdoptCoreIdentity(reg);
+    return { registered: reg.ok };
+  }
+
+  /** Adopt a canonical hostId echoed by a successful registration when safe. */
+  private async maybeAdoptCoreIdentity(reg: AgentRegisterResult): Promise<void> {
+    if (!reg.ok || !reg.echoedHostId) return;
+    if (!shouldAdoptCoreIdentity(this.identity, reg.echoedHostId)) return;
+    this.identity = { nodeId: reg.echoedHostId, source: 'core', pinned: false, persistedAt: Date.now() };
+    try {
+      await persistNodeIdentity(this.config.stateDir, this.identity);
+    } catch (err) {
+      log.warn('identity', `Unable to persist adopted node identity: ${(err as Error).message}`);
+    }
+    log.info('identity', `Adopted canonical node identity "${reg.echoedHostId}" from the dashboard`);
+    this.hostInfo.hostId = reg.echoedHostId;
   }
 
   /**

@@ -24,6 +24,7 @@ src/
     api.ts                 outbound HTTP(S) transport: register / report / events
     config.ts              env config validation + API key handling
     detection.ts           host identity discovery (OS, virt, VMID, IP, machine-id)
+    identity.ts            persistent node identity: resolution, adoption, rotation (TASK-028)
     registry.ts            plugin lifecycle, capability→plugin map, scheduling
     plugin.ts              abstract Plugin base class + PluginContext
     cache.ts               shared per-plugin metric cache + capability resolution
@@ -89,6 +90,7 @@ Ownership rule (README + Proxmox plugin header): Proxmox API stays authoritative
   - **Compatibility handling:** if the dashboard rejects a newer envelope shape (400/404/406/415/422/501), the transport downgrades once to v0 for the process lifetime and logs a warning (auth/5xx never downgrade). Config values the build cannot emit are rejected at startup.
   - The agent version string is sent as `X-Agent-Version` on all three endpoints and inside the report envelope.
 - **Reconnect/offline behavior:** exponential backoff with jitter keeps retrying; a failed registration is re-attempted on the next report cycle; events survive outages in the durable queue (idempotent per-event UUID, so a batch removed only after a 2xx response).
+- **Node identity (TASK-028):** resolved once at startup and persisted to `STATE_DIR/node-id.json` (mode `0600`, atomic write) so it stays stable across restarts even when machine-id/hostname/MAC change. Resolution order: `HOST_ID` env pin → persisted file → derived default (`agent-<machine-[0..12]>`). Registration keeps the identity aligned with the provisioned Core node: the agent adopts the canonical `hostId` echoed by a successful register (preventing the events endpoint's `agent_identity_mismatch` 403) and, on a `409` identity conflict, rotates a non-pinned identity once per process before re-registering. Pinned identities are never auto-changed. See `docs/PROTOCOL.md` "Node identity".
 
 ## 6. Authentication and secrets
 
@@ -121,7 +123,7 @@ All runtime configuration is environment variables (`.env`, systemd `Environment
 | `ALLOW_INSECURE_HTTP` | `false` | Explicit opt-in for private-LAN plaintext HTTP. |
 | `POLL_INTERVAL` | `2000` (code) / `10000` (installer) | Report throttle between successful emissions (ms). |
 | `EVENT_CHECK_INTERVAL` | `1000` (code) / `5000` (installer) | Event scheduler tick (ms). |
-| `HOST_ID` / `HOST_NAME` | auto-detected | Overrides for the registered identity. |
+| `HOST_ID` / `HOST_NAME` | auto-detected | Overrides for the registered identity. `HOST_ID` pins the node identity and is persisted (TASK-028); the auto-detected result is persisted too, so identity is stable across restarts. |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker plugin socket path. |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error`. |
 | `MAX_EVENTS_PER_REPORT` | `50` | Batches per `/agent/events` request. |
@@ -147,12 +149,13 @@ npm run lint         # eslint src
 npm test             # node --import tsx --test src/test/**/*.test.ts
 ```
 
-Baseline (verified on this snapshot): typecheck, lint, 25 tests, and build all pass. CI (`.github/workflows/ci.yml`) runs `lint`, `typecheck`, `test`, `build`, `npm audit --omit=dev`, and `docker build`.
+Baseline: typecheck, lint, tests (38, incl. TASK-028 identity/registration coverage), and build all pass. CI (`.github/workflows/ci.yml`) runs `lint`, `typecheck`, `test`, `build`, `npm audit --omit=dev`, and `docker build`.
 
 Current coverage:
-- `api.test.ts` — config validation rejection paths, event transport auth/failure behavior, v0 flat bodies, v1 envelopes, and the automatic v0 downgrade against an older Core (real local HTTP server).
+- `api.test.ts` — config validation rejection paths, event transport auth/failure behavior, v0 flat bodies, v1 envelopes, the automatic v0 downgrade against an older Core, the canonical `hostId` echo on register, and the `409` conflict-no-downgrade path (real local HTTP server).
 - `config.test.ts` — fail-closed HTTP refusal, `API_KEY_FILE` reload, and `PROTOCOL_VERSION` parsing/validation.
 - `event-queue.test.ts` — durable queue persistence and file mode.
+- `identity.test.ts` — node identity resolution/persistence, stable identity across restarts, `HOST_ID` pinning, corruption recovery, and the adoption/rotation rules.
 - `capabilities.test.ts` / `plugin-availability.test.ts` — capability discovery and sensor availability.
 - `protocol.test.ts` — protocol constants and single-source version consistency.
 
@@ -174,3 +177,4 @@ There are no plugin collector unit tests; plugin behavior is validated in the fi
 4. Test suite has no plugin-level unit tests; collectors rely on field validation. (Note: TASK-026 added capability-discovery and sensor-availability tests in `src/test/capabilities.test.ts` and `src/test/plugin-availability.test.ts`.)
 5. Config defaults in code (`POLL_INTERVAL=2000`, `EVENT_CHECK_INTERVAL=1000`) differ from installer values (`10000` / `5000`) — intentional (code = min scheduling baseline, installer = recommended), but worth keeping in sync deliberately.
 6. ~~Agent version string is duplicated in three places.~~ **Addressed in TASK-027:** single-sourced in `src/core/protocol.ts` (imports `package.json`), used by `src/index.ts` and `src/core/agent.ts`. The Proxmox plugin still declares its own `2.0.0` plugin version (plugin-scoped, unrelated to the agent version).
+7. ~~Node identity (`hostId`) was re-derived each run from a hash of machine-id+hostname+MAC, so a rename or NIC change re-keyed the host at the Core; there was no recovery when a registration identity conflicted (duplicate clone boots) or disagreed with the provisioned node (events endpoint 403 `agent_identity_mismatch`).~~ **Addressed in TASK-028:** the node identity is persisted to `STATE_DIR/node-id.json` (stable across restarts, re-derived only when corrupted), registration adopts the canonical `hostId` echoed by the Core (keeps the events identity-mismatch guard aligned), and a `409` identity conflict rotates a non-pinned identity once per process. `HOST_ID`-pinned identities are never auto-changed.

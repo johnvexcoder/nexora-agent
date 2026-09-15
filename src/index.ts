@@ -1,6 +1,7 @@
 import { loadConfig } from './core/config.js';
 import { setLogLevel, log } from './core/logger.js';
-import { detectHost } from './core/detection.js';
+import { detectHost, getMachineId } from './core/detection.js';
+import { resolveNodeIdentity } from './core/identity.js';
 import { setHostRootPath } from './core/host.js';
 import { initPlugins } from './core/registry.js';
 import { Agent } from './core/agent.js';
@@ -26,8 +27,11 @@ async function main() {
   // Register all plugins before detection
   registerAllPlugins();
 
+  // Resolve the persistent node identity (HOST_ID → persisted → derived)
+  const identity = await resolveNodeIdentity(config.stateDir, config.hostId, getMachineId());
+
   // Detect environment and host info
-  const hostInfo = await detectHost(config.hostId, config.hostName);
+  const hostInfo = await detectHost(identity.nodeId, config.hostName);
 
   // Initialize plugins (detect + enable/disable)
   await initPlugins({
@@ -37,7 +41,7 @@ async function main() {
   });
 
   // Start the agent
-  const agent = new Agent(config);
+  const agent = new Agent(config, identity);
 
   // Graceful shutdown
   const shutdown = async () => {

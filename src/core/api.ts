@@ -178,10 +178,32 @@ async function send(
   return last ?? { ok: false, status: 0, body: '', protocolVersion: version };
 }
 
+export interface AgentRegisterResult {
+  ok: boolean;
+  /** HTTP status of the register response (0 when the request never got a response). */
+  status: number;
+  /**
+   * hostId echoed by the dashboard on success. The Core authenticates by API
+   * key and owns the canonical node identity of the provisioned agent row, so
+   * this is the authoritative nodeId for this key (see `src/core/identity.ts`).
+   */
+  echoedHostId?: string;
+}
+
+function parseEchoedHostId(body: string): string | undefined {
+  if (!body) return undefined;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    return typeof parsed.hostId === 'string' && parsed.hostId ? parsed.hostId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function registerAgent(
   config: AgentConfig,
   report: AgentReport,
-): Promise<boolean> {
+): Promise<AgentRegisterResult> {
   const payload = {
     hostId: report.hostInfo.hostId,
     hostName: report.hostInfo.hostName,
@@ -203,14 +225,14 @@ export async function registerAgent(
   const res = await send(config, report.hostInfo, '/agent/register', payload, Date.now());
   if (res.ok) {
     log.info('api', 'Registered with dashboard');
-    return true;
+    return { ok: true, status: res.status, echoedHostId: parseEchoedHostId(res.body) };
   }
   if (res.error) {
     log.error('api', `Register failed: ${res.error}`);
   } else {
     log.error('api', `Register failed ${res.status}: ${res.body}`);
   }
-  return false;
+  return { ok: false, status: res.status, echoedHostId: parseEchoedHostId(res.body) };
 }
 
 export async function reportMetrics(
