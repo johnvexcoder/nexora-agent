@@ -1,4 +1,4 @@
-import type { PluginMeta, PluginData, AgentEvent, CollectedMetrics } from '../types/index.js';
+import type { PluginMeta, PluginData, AgentEvent, CollectedMetrics, Capability } from '../types/index.js';
 
 /**
  * Shared context passed to all plugins at init time.
@@ -24,6 +24,8 @@ export abstract class Plugin {
   abstract meta: PluginMeta;
   protected ctx!: PluginContext;
   protected enabled = false;
+  /** Capabilities of this plugin that are actually available on this host. */
+  protected availableCapabilities: Capability[] = [];
 
   /** Called once at startup with read-only context. */
   init(ctx: PluginContext): void {
@@ -35,6 +37,33 @@ export abstract class Plugin {
    * Called once at startup. Must be fast and non-destructive.
    */
   abstract detect(): Promise<boolean>;
+
+  /**
+   * Probe which of this plugin's declared capabilities are actually
+   * available on this host. Called once at startup after detection
+   * succeeds, before collection begins.
+   *
+   * The default returns every declared capability (fine for plugins whose
+   * detection is already binary). Plugins that declare multiple telemetry
+   * types (e.g. sensors with temperature/fan/voltage) should probe each
+   * source and return only the subset that exists, so unsupported sensors
+   * are never reported as zero-valued readings.
+   */
+  async probeCapabilities(): Promise<Capability[]> {
+    return [...this.meta.capabilities];
+  }
+
+  /**
+   * The registry stores the probed, available capability subset here so the
+   * plugin's collector can omit data for sources the host does not support.
+   */
+  setAvailableCapabilities(caps: Capability[]): void {
+    this.availableCapabilities = caps;
+  }
+
+  getAvailableCapabilities(): Capability[] {
+    return [...this.availableCapabilities];
+  }
 
   /**
    * Collect all metrics for this plugin.

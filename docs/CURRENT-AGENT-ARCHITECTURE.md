@@ -57,7 +57,7 @@ Plugins never perform HTTP, authentication, or retries — that responsibility i
 
 ## 4. Collectors (plugins)
 
-All six plugins register in `src/plugins/index.ts`. Detection at startup disables any plugin whose environment/tools are missing; capability reporting is therefore capability-based, and missing metrics are represented explicitly (`null` / empty) rather than fabricated.
+All six plugins register in `src/plugins/index.ts`. Detection at startup disables any plugin whose environment/tools are missing; capability reporting is therefore capability-based, and missing metrics are represented explicitly (`null` / empty) rather than fabricated. Since TASK-026 each enabled plugin additionally runs `probeCapabilities()` at startup (`src/core/plugin.ts`), which narrows its declared capability set to the telemetry types the host actually supports (e.g. sensors probes `temperature`/`fan`/`voltage` independently; Proxmox drops `zfs_health`/`ceph_health` when no pools/cluster exist). The report exposes this via `capabilities[]` (available only) plus the additive `capabilityDetails[]` (`available` + `probedAt` per capability), so the Core can tell an unsupported sensor apart from a zero-valued reading.
 
 | Plugin | Capabilities | Poll | Event | Data sources |
 |--------|--------------|------|-------|--------------|
@@ -162,8 +162,8 @@ There are no plugin collector unit tests; plugin behavior is validated in the fi
 ## 12. Observations and gaps (documented only, no behavior changed)
 
 1. No numeric `protocolVersion` in the agent↔Core envelope — versioning is implicit via `agentVersion`. Cross-repo change required before protocol negotiation is added.
-2. Some failure values double as legitimate "no data" values in `NetworkPlugin` (`latency: -1`, `packetLoss: 100`) — distinguishable only by context, not by explicit absence semantics.
+2. ~~Some failure values double as legitimate "no data" values in `NetworkPlugin` (`latency: -1`, `packetLoss: 100`) — distinguishable only by context, not by explicit absence semantics.~~ **Addressed in TASK-026:** `latency`/`packetLoss` are now `null` when there is no default route or no read was obtained, and `gateway`/`latency`/`packet_loss` are only advertised as capabilities when a default route exists.
 3. `getPackageCount()` (`src/plugins/linux/index.ts`) runs full `dpkg -l`/`rpm -qa`/`pacman -Q` inventories on a 1 s poll with no cache — a potential CPU/IO cost on large package sets.
-4. Test suite has no plugin-level unit tests; collectors rely on field validation.
+4. Test suite has no plugin-level unit tests; collectors rely on field validation. (Note: TASK-026 added capability-discovery and sensor-availability tests in `src/test/capabilities.test.ts` and `src/test/plugin-availability.test.ts`.)
 5. Config defaults in code (`POLL_INTERVAL=2000`, `EVENT_CHECK_INTERVAL=1000`) differ from installer values (`10000` / `5000`) — intentional (code = min scheduling baseline, installer = recommended), but worth keeping in sync deliberately.
 6. Agent version string is duplicated in three places and should be single-sourced if versioning work proceeds.

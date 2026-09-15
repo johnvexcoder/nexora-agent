@@ -6,7 +6,7 @@ const execAsync = promisify(exec);
 import { Plugin } from '../../core/plugin.js';
 import { observeState } from '../../core/event-engine.js';
 import { log } from '../../core/logger.js';
-import type { PluginMeta, AgentEvent, CollectedMetrics } from '../../types/index.js';
+import type { PluginMeta, AgentEvent, CollectedMetrics, Capability } from '../../types/index.js';
 
 /**
  * Proxmox VE Node Telemetry Plugin
@@ -227,22 +227,42 @@ export class ProxmoxPlugin extends Plugin {
     recommendedEventMs: 15000,
   };
 
+  // Set by probeCapabilities(). Default true preserves legacy behavior when a
+  // plugin is gathered outside the registry's init flow.
+  private hasZfs = true;
+  private hasCeph = true;
+
   async detect(): Promise<boolean> {
     return isProxmox();
+  }
+
+  /**
+   * Probe which node-local telemetry the host actually supports. A Proxmox
+   * host without ZFS or Ceph must not claim those capabilities or report
+   * them as empty/zero.
+   */
+  async probeCapabilities(): Promise<Capability[]> {
+    const caps: Capability[] = ['node_telemetry', 'node_events', 'hardware_inventory'];
+    this.hasZfs = (await tryExec('zpool list -H 2>/dev/null')) !== '';
+    this.hasCeph = (await tryExec('ceph status --format json 2>/dev/null')) !== '';
+    if (this.hasZfs) caps.push('zfs_health');
+    if (this.hasCeph) caps.push('ceph_health');
+    this.setAvailableCapabilities(caps);
+    return caps;
   }
 
   async collect(): Promise<CollectedMetrics> {
     const temps = readNodeTemperatures();
     const fans = readNodeFans();
     const hw = readHardwareInventory();
-    const zfs = await readZfsHealth();
-    const ceph = await readCephHealth();
+    const zfs = this.hasZfs ? await readZfsHealth() : [];
+    const ceph = this.hasCeph ? await readCephHealth() : null;
     const ups = await readUpsInfo();
 
     // Read PVE node status for basic node info (CPU, mem, uptime — NOT VMs)
     const nodeStatus = await this.collectNodeStatus();
 
-    return {
+    const metrics: CollectedMetrics = {
       node: nodeStatus,
       temperatures: temps,
       cpuTempC: temps.find((t) => t.label.toLowerCase().includes('core') || t.label.toLowerCase().includes('cpu'))?.valueC
@@ -250,10 +270,12 @@ export class ProxmoxPlugin extends Plugin {
         ?? null,
       fans,
       hardware: hw,
-      zfs,
-      ceph,
       ups,
     };
+    // Only report telemetry the host actually supports.
+    if (this.hasZfs) metrics.zfs = zfs;
+    if (this.hasCeph) metrics.ceph = ceph;
+    return metrics;
   }
 
   async checkEvents(): Promise<AgentEvent[]> {

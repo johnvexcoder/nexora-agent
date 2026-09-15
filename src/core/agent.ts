@@ -5,7 +5,7 @@ import type { HostInfo, AgentReport, AgentEvent, PluginData } from '../types/ind
 import { log } from './logger.js';
 import { cacheGetAll } from './cache.js';
 import { registerAgent, reportMetrics, reportEvents } from './api.js';
-import { collectDue, checkEventsDue, getCapabilities } from './registry.js';
+import { collectDue, checkEventsDue, getCapabilities, getCapabilityDetails } from './registry.js';
 import { loadEventQueue, saveEventQueue } from './event-queue.js';
 
 const AGENT_VERSION = '2.0.0';
@@ -185,6 +185,7 @@ export class Agent {
     return {
       hostInfo: this.hostInfo,
       capabilities: getCapabilities(),
+      capabilityDetails: getCapabilityDetails(),
       plugins: cacheGetAll(),
       events: [],
       reportedAt: Date.now(),
@@ -200,6 +201,7 @@ export class Agent {
     return {
       hostInfo: this.hostInfo,
       capabilities: getCapabilities(),
+      capabilityDetails: getCapabilityDetails(),
       plugins: freshPlugins,
       events: [],
       reportedAt: Date.now(),

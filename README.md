@@ -400,6 +400,11 @@ registerPlugin(new MyPlugin());
 
 That's it — the registry handles detection, scheduling, and caching automatically.
 
+If your plugin declares multiple telemetry types and not every host supports
+them all, override `probeCapabilities()` to return only the subset the host
+actually supports. Never report an unsupported sensor as a zero reading —
+drop it from `collect()` output and from the probed capability list instead.
+
 ---
 
 ## Extending

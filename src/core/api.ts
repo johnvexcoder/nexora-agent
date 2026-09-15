@@ -93,6 +93,7 @@ export async function registerAgent(
       product: report.hostInfo.product,
       machineId: report.hostInfo.machineId,
       capabilities: report.capabilities,
+      capabilityDetails: report.capabilityDetails,
       plugins: report.plugins.map((p) => p.plugin),
     });
     if (!res.ok) {

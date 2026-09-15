@@ -6,7 +6,7 @@ const execAsync = promisify(exec);
 import { Plugin } from '../../core/plugin.js';
 import { observeThresholds } from '../../core/event-engine.js';
 import { log } from '../../core/logger.js';
-import type { PluginMeta, AgentEvent, CollectedMetrics } from '../../types/index.js';
+import type { PluginMeta, AgentEvent, CollectedMetrics, Capability } from '../../types/index.js';
 
 function tryRead(p: string): string {
   try { return fs.readFileSync(hostPath(p), 'utf-8'); } catch (err: any) {
@@ -49,6 +49,12 @@ export class SensorsPlugin extends Plugin {
     recommendedEventMs: 10000,
   };
 
+  // Set by probeCapabilities(). Default true preserves legacy behavior when a
+  // plugin is gathered outside the registry's init flow.
+  private hasTemperature = true;
+  private hasFan = true;
+  private hasVoltage = true;
+
   async detect(): Promise<boolean> {
     // Check sysfs thermal zones first (always available)
     if (fs.existsSync(hostPath('/sys/class/thermal/thermal_zone0/temp'))) return true;
@@ -68,21 +74,51 @@ export class SensorsPlugin extends Plugin {
     return false;
   }
 
+  /**
+   * Probe which sensor types actually exist on this host. A host with only
+   * temperature inputs must not claim fan/voltage capabilities (or report
+   * them as zero readings).
+   */
+  async probeCapabilities(): Promise<Capability[]> {
+    const lm = await this.lmSensorsSources();
+    const sysfsTemp = this.sysfsTempPresence();
+    const sysfsFan = this.sysfsFanPresence();
+
+    this.hasTemperature = lm.hasTemp || sysfsTemp;
+    this.hasFan = lm.hasFan || sysfsFan;
+    this.hasVoltage = lm.hasVoltage;
+
+    const caps: Capability[] = [];
+    if (this.hasTemperature) caps.push('temperature');
+    if (this.hasFan) caps.push('fan');
+    if (this.hasVoltage) caps.push('voltage');
+    this.setAvailableCapabilities(caps);
+    return caps;
+  }
+
   async collect(): Promise<CollectedMetrics> {
+    const metrics: CollectedMetrics = {};
+
     const temps = await this.collectTemperatures();
     const fans = await this.collectFans();
     const voltages = await this.collectVoltages();
 
-    return {
-      temperatures: temps,
-      cpuTempC: temps.find((t) => t.sensor.toLowerCase().includes('core') || t.sensor.toLowerCase().includes('cpu'))?.value
+    if (this.hasTemperature) {
+      metrics.temperatures = temps;
+      metrics.cpuTempC = temps.find((t) => t.sensor.toLowerCase().includes('core') || t.sensor.toLowerCase().includes('cpu'))?.value
         ?? temps[0]?.value
-        ?? null,
-      maxTempC: temps.length > 0 ? Math.max(...temps.map((t) => t.value)) : null,
-      fans,
-      fanCount: fans.length,
-      voltages,
-    };
+        ?? null;
+      metrics.maxTempC = temps.length > 0 ? Math.max(...temps.map((t) => t.value)) : null;
+    }
+    if (this.hasFan) {
+      metrics.fans = fans;
+      metrics.fanCount = fans.length;
+    }
+    if (this.hasVoltage) {
+      metrics.voltages = voltages;
+    }
+
+    return metrics;
   }
 
   async checkEvents(): Promise<AgentEvent[]> {
@@ -100,6 +136,68 @@ export class SensorsPlugin extends Plugin {
     }
 
     return events;
+  }
+
+  /** Which sensor inputs exist in the lm-sensors JSON output. */
+  private async lmSensorsSources(): Promise<{ hasTemp: boolean; hasFan: boolean; hasVoltage: boolean }> {
+    const none = { hasTemp: false, hasFan: false, hasVoltage: false };
+    const output = await tryExec('sensors -j 2>/dev/null');
+    if (!output || output === '{}') return none;
+
+    try {
+      const data = JSON.parse(output);
+      let hasTemp = false;
+      let hasFan = false;
+      let hasVoltage = false;
+      for (const [, sensors] of Object.entries(data)) {
+        if (typeof sensors !== 'object' || sensors === null) continue;
+        for (const [, sensorData] of Object.entries(sensors as Record<string, any>)) {
+          if (typeof sensorData !== 'object' || sensorData === null) continue;
+          for (const [key, val] of Object.entries(sensorData)) {
+            if (typeof val !== 'number' || !key.endsWith('_input')) continue;
+            if (key.startsWith('temp')) hasTemp = true;
+            if (key.startsWith('fan')) hasFan = true;
+            if (key.startsWith('in')) hasVoltage = true;
+          }
+        }
+      }
+      return { hasTemp, hasFan, hasVoltage };
+    } catch {
+      return none;
+    }
+  }
+
+  /** Whether any sysfs thermal zone / hwmon temperature input exists. */
+  private sysfsTempPresence(): boolean {
+    try {
+      const zones = fs.readdirSync(hostPath('/sys/class/thermal')).filter((d) => d.startsWith('thermal_zone'));
+      for (const zone of zones) {
+        const raw = Number(tryRead(`/sys/class/thermal/${zone}/temp`));
+        if (Number.isFinite(raw)) return true;
+      }
+    } catch {}
+    try {
+      const hwmons = fs.readdirSync(hostPath('/sys/class/hwmon'));
+      for (const h of hwmons) {
+        for (let i = 1; i <= 20; i++) {
+          if (fs.existsSync(hostPath(`/sys/class/hwmon/${h}/temp${i}_input`))) return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  /** Whether any sysfs hwmon fan input exists. */
+  private sysfsFanPresence(): boolean {
+    try {
+      const hwmons = fs.readdirSync(hostPath('/sys/class/hwmon'));
+      for (const h of hwmons) {
+        for (let i = 1; i <= 10; i++) {
+          if (fs.existsSync(hostPath(`/sys/class/hwmon/${h}/fan${i}_input`))) return true;
+        }
+      }
+    } catch {}
+    return false;
   }
 
   private async collectTemperatures(): Promise<SensorReading[]> {

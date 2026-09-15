@@ -7,7 +7,7 @@ const execAsync = promisify(exec);
 import { Plugin } from '../../core/plugin.js';
 import { observeThresholds } from '../../core/event-engine.js';
 import { log } from '../../core/logger.js';
-import type { PluginMeta, AgentEvent, CollectedMetrics } from '../../types/index.js';
+import type { PluginMeta, AgentEvent, CollectedMetrics, Capability } from '../../types/index.js';
 
 // ── CPU tracking state ──
 let prevIdle = 0;
@@ -80,6 +80,21 @@ function readSwap(): { totalGb: number; usedGb: number; percent: number } {
     usedGb: round(used / 1e9, 2),
     percent: total > 0 ? round((used / total) * 100, 1) : 0,
   };
+}
+
+/** Total swap space in bytes, or 0 when the host has no swap. */
+function readSwapBytes(): number {
+  const meminfo = tryRead('/proc/meminfo');
+  const m = meminfo.match(/SwapTotal:\s+(\d+)/);
+  return m ? Number(m[1]) * 1024 : 0;
+}
+
+/** Whether a detectable package manager (dpkg/rpm/pacman) is installed. */
+async function hasPackageManager(): Promise<boolean> {
+  for (const bin of ['dpkg', 'rpm', 'pacman']) {
+    if (await tryExec(`command -v ${bin} 2>/dev/null`)) return true;
+  }
+  return false;
 }
 
 function readMemory(): { totalGb: number; usedGb: number; freeGb: number; availableGb: number; percent: number } {
@@ -321,16 +336,35 @@ export class LinuxPlugin extends Plugin {
     recommendedEventMs: 5000,
   };
 
+  // Set by probeCapabilities(). Default true preserves legacy behavior when a
+  // plugin is gathered outside the registry's init flow.
+  private hasSwapSpace = true;
+  private hasPkgManager = true;
+
   async detect(): Promise<boolean> {
     // Always available on Linux
     return process.platform === 'linux';
+  }
+
+  /**
+   * Probe which telemetry this host actually supports. Hosts without swap or
+   * without a package manager must not claim those capabilities (or report
+   * them as zero readings).
+   */
+  async probeCapabilities(): Promise<Capability[]> {
+    const caps: Capability[] = ['cpu', 'memory', 'filesystem', 'processes', 'services', 'system_info'];
+    this.hasSwapSpace = readSwapBytes() > 0;
+    this.hasPkgManager = await hasPackageManager();
+    if (this.hasSwapSpace) caps.push('swap');
+    if (this.hasPkgManager) caps.push('packages');
+    this.setAvailableCapabilities(caps);
+    return caps;
   }
 
   async collect(): Promise<CollectedMetrics> {
     const cpus = os.cpus();
     const cpuPercent = round(readCpuUsage(), 1);
     const memory = readMemory();
-    const swap = readSwap();
     const net = readNetworkCounters();
     const now = Date.now();
     const elapsedSec = Math.max((now - prevNetTs) / 1000, 0.5);
@@ -342,7 +376,7 @@ export class LinuxPlugin extends Plugin {
 
     const load = os.loadavg();
 
-    return {
+    const metrics: CollectedMetrics = {
       cpu: {
         usagePercent: cpuPercent,
         cores: cpus.length,
@@ -350,7 +384,6 @@ export class LinuxPlugin extends Plugin {
         speedMhz: cpus[0]?.speed ?? 0,
       },
       memory,
-      swap,
       load: {
         avg1: round(load[0], 2),
         avg5: round(load[1], 2),
@@ -372,9 +405,6 @@ export class LinuxPlugin extends Plugin {
         total: getProcessCount(),
         users: await getLoggedInUsers(),
       },
-      packages: {
-        count: await getPackageCount(),
-      },
       services: {
         running: await getRunningServices(),
       },
@@ -385,6 +415,10 @@ export class LinuxPlugin extends Plugin {
         kernel: os.release(),
       },
     };
+    // Only report telemetry the host actually supports.
+    if (this.hasSwapSpace) metrics.swap = readSwap();
+    if (this.hasPkgManager) metrics.packages = { count: await getPackageCount() };
+    return metrics;
   }
 
   async checkEvents(): Promise<AgentEvent[]> {
@@ -392,11 +426,13 @@ export class LinuxPlugin extends Plugin {
     const metrics = await this.collect();
     const cpu = metrics.cpu as { usagePercent: number };
     const mem = metrics.memory as { percent: number };
-    const swap = metrics.swap as { percent: number };
 
     events.push(...observeThresholds('linux', 'cpu_high', cpu.usagePercent, '%', 80, 95));
     events.push(...observeThresholds('linux', 'memory_high', mem.percent, '%', 85, 95));
-    events.push(...observeThresholds('linux', 'swap_high', swap.percent, '%', 50, 80));
+    const swap = metrics.swap as { percent: number } | undefined;
+    if (swap) {
+      events.push(...observeThresholds('linux', 'swap_high', swap.percent, '%', 50, 80));
+    }
 
     return events;
   }

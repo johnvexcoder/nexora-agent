@@ -58,6 +58,23 @@ export interface HostInfo {
   virtType?: string;
 }
 
+/**
+ * Explicit capability discovery result.
+ *
+ * One entry per probed capability. `available` says whether the host
+ * actually supports this telemetry type; a missing capability is distinct
+ * from a zero-valued metric (see PROTOCOL.md "Null semantics").
+ */
+export interface CapabilityDetail {
+  capability: Capability;
+  /** Plugin that owns this capability. */
+  plugin: PluginId;
+  /** Whether the host actually provides this telemetry type. */
+  available: boolean;
+  /** When availability was probed (epoch ms). */
+  probedAt: number;
+}
+
 export interface PluginData {
   plugin: PluginId;
   collectedAt: number;
@@ -71,7 +88,16 @@ export interface PluginData {
  */
 export interface AgentReport {
   hostInfo: HostInfo;
+  /** Only capabilities the host actually supports (probed at startup). */
   capabilities: Capability[];
+  /**
+   * Explicit capability discovery detail: every probed capability with its
+   * availability and probe time. `available:false` means the host does NOT
+   * support this telemetry type (never a zero-valued reading).
+   * Additive optional field — v0 Core deployments can ignore it until they
+   * opt in.
+   */
+  capabilityDetails?: CapabilityDetail[];
   plugins: PluginData[];
   events: AgentEvent[];
   reportedAt: number;

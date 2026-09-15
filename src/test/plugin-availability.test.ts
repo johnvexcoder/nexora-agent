@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { SensorsPlugin } from '../plugins/sensors/index.js';
+import { LinuxPlugin } from '../plugins/linux/index.js';
+import type { CollectedMetrics } from '../types/index.js';
+import type { PluginContext } from '../core/plugin.js';
+
+const ctx: PluginContext = { hostId: 'h1', hostName: 'host', dockerSocket: '/no-socket' };
+
+test('sensors plugin never reports an unsupported sensor as zero', async () => {
+  const plugin = new SensorsPlugin();
+  plugin.init(ctx);
+  await plugin.probeCapabilities();
+  const caps = plugin.getAvailableCapabilities();
+  const metrics: CollectedMetrics = await plugin.collect();
+
+  if (!caps.includes('fan')) {
+    assert.ok(!('fans' in metrics), 'fans absent when fan capability unavailable');
+    assert.ok(!('fanCount' in metrics), 'fanCount absent (never a zero) when fan capability unavailable');
+  } else {
+    assert.equal(typeof metrics.fanCount, 'number');
+  }
+
+  if (!caps.includes('voltage')) {
+    assert.ok(!('voltages' in metrics), 'voltages absent when voltage capability unavailable');
+  }
+
+  if (!caps.includes('temperature')) {
+    assert.ok(!('cpuTempC' in metrics), 'cpuTempC absent when temperature capability unavailable');
+  } else {
+    assert.ok('temperatures' in metrics, 'temperatures present when temperature capability available');
+  }
+});
+
+test('linux plugin omits swap/packages metrics the host does not support', async () => {
+  const plugin = new LinuxPlugin();
+  plugin.init(ctx);
+  await plugin.probeCapabilities();
+  const caps = plugin.getAvailableCapabilities();
+  const metrics: CollectedMetrics = await plugin.collect();
+
+  if (caps.includes('swap')) {
+    assert.ok('swap' in metrics, 'swap metric present when host has swap');
+  } else {
+    assert.ok(!('swap' in metrics), 'swap metric absent (never a zero) when host has no swap');
+  }
+
+  if (caps.includes('packages')) {
+    assert.ok('packages' in metrics, 'packages metric present when a package manager exists');
+  } else {
+    assert.ok(!('packages' in metrics), 'packages metric absent when no package manager exists');
+  }
+});

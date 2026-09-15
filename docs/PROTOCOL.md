@@ -25,14 +25,19 @@ There is currently **no numeric `protocolVersion`** — this is the v0 implicit 
 
 ```ts
 {
-  hostInfo: HostInfo;          // hostId, hostName, ip, os, kernel, arch, hostType, machineId, ...
-  capabilities: Capability[];  // what data is available, capability-based
-  plugins: PluginData[];       // { plugin, collectedAt, data: Record<string, unknown> }
-  events: AgentEvent[];        // usually [] on the report; events flush via /agent/events
+  hostInfo: HostInfo;                    // hostId, hostName, ip, os, kernel, arch, hostType, machineId, ...
+  capabilities: Capability[];            // what data is available — only capabilities the host actually supports
+  capabilityDetails?: CapabilityDetail[]; // explicit discovery: every probed capability + available flag + probedAt (additive, v0-safe)
+  plugins: PluginData[];                 // { plugin, collectedAt, data: Record<string, unknown> }
+  events: AgentEvent[];                  // usually [] on the report; events flush via /agent/events
   reportedAt: number;
-  agentVersion: string;        // "2.0.0", duplicated in X-Agent-Version header
+  agentVersion: string;                  // "2.0.0", duplicated in X-Agent-Version header
 }
 ```
+
+The (optional) `capabilityDetails` field is an additive, backward-compatible
+extension to the v0 report: existing Core deployments that do not read the
+field keep working unchanged.
 
 ### Capability model
 
@@ -45,12 +50,41 @@ layout. See `src/types/index.ts` for the authoritative `Capability` union:
 `temperature`, `fan`, `voltage`, `disk_health`, `network_interfaces`,
 `gateway`, `dns`, `public_ip`, `latency`, `packet_loss`.
 
+**Explicit capability discovery (TASK-026).** At startup each enabled plugin
+runs `probeCapabilities()` (`src/core/plugin.ts`), which returns only the
+telemetry types the host actually supports:
+
+- Linux: `swap` only when the host has swap space; `packages` only when a
+  package manager (dpkg/rpm/pacman) is installed.
+- Proxmox: `zfs_health` only when `zpool` reports pools; `ceph_health` only
+  when `ceph status` responds.
+- Sensors: `temperature`, `fan`, `voltage` probed independently from
+  sysfs/lm-sensors inputs — a host with only temperature inputs must not
+  claim fan or voltage.
+- Network: `gateway`, `latency`, `packet_loss` only when a default route
+  exists.
+
+Effects on the protocol:
+- `capabilities[]` lists only capabilities that are actually available
+  (probed), so Core knows which telemetry types the host supports.
+- `capabilityDetails[]` records every probed capability with an
+  `available` boolean and `probedAt` timestamp, letting Core distinguish
+  "host does not support this sensor" from "host supports it but there is no
+  reading yet". It is included in the report envelope and the
+  `/agent/register` body as an additive field.
+- Plugins omit collected data for sources the host does not support instead
+  of emitting zero-valued fields (e.g. no `fanCount: 0`, no `zfs: []`).
+
 ### Null semantics
 
 Plugins represent a missing sensor as `null` or omit the field entirely. A
 missing capability is distinct from a zero-valued metric. Plugins never
-fabricate data; unaffordable/absent hardware downgrades capability rather than
+fabricate data; unsupported/absent hardware downgrades capability rather than
 inventing readings.
+
+Network `latency` and `packetLoss` are `null` when there is no default route
+or no read was obtained — previously they fell back to `-1` / `100`, which
+double as legitimate "no data" values and cannot be distinguished by context.
 
 ## Delivery guarantees
 

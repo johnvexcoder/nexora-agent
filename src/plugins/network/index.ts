@@ -7,7 +7,7 @@ const execAsync = promisify(exec);
 import { Plugin } from '../../core/plugin.js';
 import { observeState } from '../../core/event-engine.js';
 import { log } from '../../core/logger.js';
-import type { PluginMeta, AgentEvent, CollectedMetrics } from '../../types/index.js';
+import type { PluginMeta, AgentEvent, CollectedMetrics, Capability } from '../../types/index.js';
 
 async function tryExec(cmd: string, timeout = 5000): Promise<string> {
   try {
@@ -69,13 +69,27 @@ export class NetworkPlugin extends Plugin {
     return process.platform === 'linux';
   }
 
+  /**
+   * Probe which network telemetry the host actually supports. Hosts without
+   * a default route have no gateway/latency/packet-loss telemetry — those
+   * capabilities are omitted instead of reported as fabricated readings.
+   * `public_ip` stays available (reachability is dynamic and cached).
+   */
+  async probeCapabilities(): Promise<Capability[]> {
+    const caps: Capability[] = ['network_interfaces', 'dns', 'public_ip'];
+    const gateway = await this.getDefaultGateway();
+    if (gateway) caps.push('gateway', 'latency', 'packet_loss');
+    this.setAvailableCapabilities(caps);
+    return caps;
+  }
+
   async collect(): Promise<CollectedMetrics> {
     const interfaces = this.collectInterfaces();
     const gateway = await this.getDefaultGateway();
     const dns = this.getDnsServers();
     const publicIp = await this.getPublicIp();
-    const latency = await this.measureLatency();
-    const packetLoss = await this.measurePacketLoss();
+    const latency = await this.measureLatency(gateway);
+    const packetLoss = await this.measurePacketLoss(gateway);
 
     return {
       interfaces,
@@ -215,21 +229,27 @@ export class NetworkPlugin extends Plugin {
     return cachedPublicIp;
   }
 
-  private async measureLatency(): Promise<number> {
-    const gw = await this.getDefaultGateway();
-    if (!gw) return -1;
-    const output = await tryExec(`ping -c 3 -W 2 ${gw} 2>/dev/null`);
+  /**
+   * Average ping RTT to the gateway, or `null` when there is no default
+   * route (unavailable — never a fabricated -1).
+   */
+  private async measureLatency(gateway: string): Promise<number | null> {
+    if (!gateway) return null;
+    const output = await tryExec(`ping -c 3 -W 2 ${gateway} 2>/dev/null`);
     // Parse standard rtt or round-trip formats. Average is the second group.
     const match = output.match(/(?:rtt|round-trip) min\/avg\/max.*?=\s*[\d.]+\/([\d.]+)\//);
-    return match ? round(Number(match[1]), 1) : -1;
+    return match ? round(Number(match[1]), 1) : null;
   }
 
-  private async measurePacketLoss(): Promise<number> {
-    const gw = await this.getDefaultGateway();
-    if (!gw) return 100;
-    const output = await tryExec(`ping -c 10 -W 2 ${gw} 2>/dev/null`);
+  /**
+   * Packet loss percent to the gateway, or `null` when there is no default
+   * route (unavailable — never a fabricated 100).
+   */
+  private async measurePacketLoss(gateway: string): Promise<number | null> {
+    if (!gateway) return null;
+    const output = await tryExec(`ping -c 10 -W 2 ${gateway} 2>/dev/null`);
     const match = output.match(/(\d+)% packet loss/);
-    return match ? Number(match[1]) : 100;
+    return match ? Number(match[1]) : null;
   }
 
   private async testDns(): Promise<boolean> {
