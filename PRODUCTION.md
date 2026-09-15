@@ -1,23 +1,23 @@
 # Local Production Deployment
 
-The agent is outbound-only and is intended to run on a trusted HomeLab host. HTTPS is recommended; private-LAN HTTP requires explicit acknowledgement.
+The agent is outbound-only and is intended to run on a trusted Nexora host. HTTPS is recommended; private-LAN HTTP requires explicit acknowledgement.
 
 ## Native systemd installation
 
 Create a root-readable key file so the secret does not appear in shell history or the process list:
 
 ```bash
-sudo install -d -m 700 /root/homelab-agent-install
-sudo sh -c 'umask 077; printf "%s\n" "hl_REPLACE_ME" > /root/homelab-agent-install/key'
+sudo install -d -m 700 /root/nexora-agent-install
+sudo sh -c 'umask 077; printf "%s\n" "hl_REPLACE_ME" > /root/nexora-agent-install/key'
 sudo ./install.sh --dashboard-url https://homelab.home.arpa/api \
-  --api-key-file /root/homelab-agent-install/key
+  --api-key-file /root/nexora-agent-install/key
 ```
 
 For a firewall-restricted LAN that intentionally uses HTTP:
 
 ```bash
 sudo ./install.sh --dashboard-url http://192.168.1.31:3000/api \
-  --api-key-file /root/homelab-agent-install/key \
+  --api-key-file /root/nexora-agent-install/key \
   --allow-insecure-http
 ```
 

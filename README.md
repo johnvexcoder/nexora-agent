@@ -6,7 +6,7 @@
 
 **Modular, plugin-based system telemetry agent for [Nexora](https://github.com/johnvexcoder/Nexora).**
 
-Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware sensors, SMART disk health, and network data — then reports securely to the HomeLab Dashboard.
+Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware sensors, SMART disk health, and network data — then reports securely to Nexora Core.
 
 **v2.0.0**
 
