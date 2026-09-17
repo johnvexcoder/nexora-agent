@@ -7,6 +7,7 @@ import { initPlugins } from './core/registry.js';
 import { Agent } from './core/agent.js';
 import { registerAllPlugins } from './plugins/index.js';
 import { AGENT_VERSION } from './core/protocol.js';
+import { printDiagnostics } from './core/diagnostics.js';
 
 async function main() {
   console.log(`
@@ -19,6 +20,10 @@ async function main() {
   const config = loadConfig();
   setHostRootPath(config.hostRoot);
   setLogLevel(config.logLevel);
+
+  // `--diagnose` prints a secret-safe connection/version/capability report and
+  // exits without starting the agent (TASK-034). Useful for troubleshooting.
+  const diagnose = process.argv.includes('--diagnose');
 
   log.info('main', `Dashboard: ${config.dashboardUrl}`);
   log.info('main', `Poll interval: ${config.pollInterval}ms`);
@@ -39,6 +44,11 @@ async function main() {
     hostName: hostInfo.hostName,
     dockerSocket: config.dockerSocket,
   });
+
+  if (diagnose) {
+    printDiagnostics(config, identity, hostInfo);
+    process.exit(0);
+  }
 
   // Start the agent
   const agent = new Agent(config, identity);
