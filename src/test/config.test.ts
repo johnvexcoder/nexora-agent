@@ -134,3 +134,47 @@ test('a rotated key file with an invalid key fails closed on the next request', 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('state-dir safety: a file in place of the state dir fails clearly', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'homelab-agent-config-'));
+  const file = path.join(dir, 'statefile');
+  await fs.writeFile(file, 'x', { mode: 0o600 });
+  try {
+    process.env.DASHBOARD_URL = 'http://127.0.0.1:3000/api';
+    process.env.API_KEY = 'hl_test';
+    process.env.STATE_DIR = file;
+    delete process.env.API_KEY_FILE;
+    assert.throws(() => loadConfig(), /not a directory/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('state-dir safety: a missing state dir is allowed (created lazily)', () => {
+  process.env.DASHBOARD_URL = 'http://127.0.0.1:3000/api';
+  process.env.API_KEY = 'hl_test';
+  process.env.STATE_DIR = '/tmp/opencode/nonexistent-agent-state-xyz';
+  delete process.env.API_KEY_FILE;
+  assert.equal(loadConfig().stateDir, '/tmp/opencode/nonexistent-agent-state-xyz');
+});
+
+test('state-dir safety: a group/world-writable state dir warns without leaking', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'homelab-agent-config-'));
+  await fs.chmod(dir, 0o777);
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(' '));
+  try {
+    process.env.DASHBOARD_URL = 'http://127.0.0.1:3000/api';
+    process.env.API_KEY = 'hl_test';
+    process.env.STATE_DIR = dir;
+    delete process.env.API_KEY_FILE;
+    const config = loadConfig();
+    assert.equal(config.stateDir, dir);
+  } finally {
+    console.warn = originalWarn;
+    await fs.chmod(dir, 0o700);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+  assert.ok(warnings.some((w) => /STATE_DIR/.test(w) && /group\/world accessible/.test(w)), 'expected a state-dir permission warning');
+});

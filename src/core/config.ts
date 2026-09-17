@@ -66,6 +66,9 @@ export function loadConfig(): AgentConfig {
     console.warn('[config] ALLOW_INSECURE_HTTP=true: agent credentials are not encrypted in transit');
   }
 
+  const stateDir = env('STATE_DIR') || DEFAULTS.stateDir!;
+  validateStateDir(stateDir);
+
   return {
     dashboardUrl: dashboardUrl.replace(/\/+$/, ''),
     apiKey,
@@ -79,13 +82,43 @@ export function loadConfig(): AgentConfig {
     logLevel: logLevel as AgentConfig['logLevel'],
     maxEventsPerReport: num('MAX_EVENTS_PER_REPORT', DEFAULTS.maxEventsPerReport!),
     hostRoot: env('HOST_ROOT') || DEFAULTS.hostRoot!,
-    stateDir: env('STATE_DIR') || DEFAULTS.stateDir!,
+    stateDir,
     protocolVersion: protocolVersion(),
   };
 }
 
 export function currentApiKey(config: AgentConfig): string {
   return config.apiKeyFile ? readSecretFile(config.apiKeyFile) : config.apiKey;
+}
+
+/**
+ * Permission safety review for the agent state directory (TASK-035).
+ * Agent state holds private data (pending events, node identity, health) and
+ * the API key may be mounted nearby. This is deliberately non-destructive:
+ * a missing directory is fine (created lazily with 0700 by the agent); a
+ * directory that allows group/world access logs a warning so operators can
+ * tighten it; only a genuinely unusable path (a regular file in place of the
+ * directory) fails clearly at startup instead of failing obscurely later.
+ */
+function validateStateDir(stateDir: string): void {
+  let st;
+  try {
+    st = fs.statSync(stateDir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return; // created lazily with 0700 by the agent
+    if (code === 'EACCES') {
+      log.warn('config', `STATE_DIR "${stateDir}" is not readable by this process; the agent may be unable to persist state`);
+      return;
+    }
+    throw err;
+  }
+  if (!st.isDirectory()) {
+    throw new Error(`STATE_DIR "${stateDir}" exists but is not a directory`);
+  }
+  if (st.mode & 0o077) {
+    log.warn('config', `STATE_DIR "${stateDir}" is group/world accessible (mode ${(st.mode & 0o777).toString(8)}); consider chmod 700 — it holds private agent state`);
+  }
 }
 
 /**

@@ -139,6 +139,8 @@ All runtime configuration is environment variables (`.env`, systemd `Environment
 | `STATE_DIR` | `/var/lib/homelab-agent` | Durable event queue + health state. |
 | `PROTOCOL_VERSION` | `0` | Wire protocol version (see §5). `0` = implicit v0 format (current Core). `1` = v1 envelope — requires a Core that parses v1. |
 
+Configuration is fail-closed and validated at load (TASK-035): invalid keys, non-`/api` URLs, credentials/query/fragments in the URL, insecure HTTP to a non-loopback host, and unsupported `PROTOCOL_VERSION` values all fail clearly at startup. `STATE_DIR` is also reviewed for safety — a missing directory is created lazily with mode `0700`, a group/world-accessible directory logs a warning, and a regular file in place of the directory fails with a clear error. None of these checks are destructive.
+
 ## 9. Update mechanism
 
 - **No self-update / auto-deploy.** Updates are explicit operator actions: check out a reviewed tag with a clean tree, then run `sudo ./install.sh --version <tag> --dashboard-url … --api-key-file …`.
