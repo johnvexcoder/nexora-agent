@@ -287,3 +287,34 @@ test('registerAgent reports a 409 identity conflict without a protocol downgrade
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('error logs sanitize and truncate server response bodies (no injection, bounded size)', async () => {
+  let serve = 0;
+  const server = http.createServer((req, res) => {
+    req.resume();
+    serve++;
+    const body = `{ "debug":"x-agent-key echo: hl_leaks" }\nINJECTED-LOG-LINE\x1b[31mred\x07beep${'padding'.repeat(1000)}`;
+    res.writeHead(500, { 'Content-Type': 'text/plain' });
+    res.end(body);
+  });
+  const errorLines: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => errorLines.push(args.map(String).join(' '));
+  try {
+    const port = await listen(server);
+    const config = loadConfigWithEnv(port);
+    assert.equal(await reportMetrics(config, report), false);
+  } finally {
+    console.error = originalError;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  assert.equal(serve, 1);
+  assert.equal(errorLines.length, 1);
+  const line = errorLines[0];
+  assert.match(line, /Report failed 500:/);
+  assert.ok(line.length < 500, `log line must stay bounded, got ${line.length} chars`);
+  assert.equal(line.includes('\n'), false, 'newlines in a response body must not inject log lines');
+  assert.equal(line.includes('\x1b'), false, 'ANSI escapes in a response body must be stripped');
+  assert.equal(line.includes('\x07'), false, 'control characters in a response body must be stripped');
+  assert.ok(line.includes('INJECTED-LOG-LINE[31mred'), 'injected text is flattened inline into the same single line');
+});

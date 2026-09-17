@@ -93,6 +93,30 @@ function effectiveProtocolVersion(config: AgentConfig): number {
  */
 const ENVELOPE_REJECT_STATUS = new Set([400, 404, 406, 415, 422, 501]);
 
+/** Upper bound for Core response bodies echoed into log lines. */
+const MAX_LOG_BODY = 300;
+
+/**
+ * Response bodies are server-controlled input: a broken or malicious Core
+ * could echo a request back (spilling the `X-Agent-Key` into the log) or
+ * inject fake log lines via CR/LF/ANSI escapes. Bounds the logged snippet
+ * and strips control characters so error logs stay short and secret-safe.
+ * The full body is never written to the log; only this sanitized snippet is.
+ */
+function sanitizeLogBody(body: string, max = MAX_LOG_BODY): string {
+  let cleaned = '';
+  for (const ch of body) {
+    const code = ch.charCodeAt(0);
+    if (code === 0x09) {
+      cleaned += ' ';
+    } else if (code >= 0x20 && code !== 0x7f) {
+      cleaned += ch;
+    }
+    if (cleaned.length >= max) break;
+  }
+  return cleaned;
+}
+
 /**
  * Downgrade to the highest supported version below `current`. Called only
  * when a downgrade path exists.
@@ -230,7 +254,7 @@ export async function registerAgent(
   if (res.error) {
     log.error('api', `Register failed: ${res.error}`);
   } else {
-    log.error('api', `Register failed ${res.status}: ${res.body}`);
+    log.error('api', `Register failed ${res.status}: ${sanitizeLogBody(res.body)}`);
   }
   return { ok: false, status: res.status, echoedHostId: parseEchoedHostId(res.body) };
 }
@@ -244,7 +268,7 @@ export async function reportMetrics(
   if (res.error) {
     log.error('api', `Report failed: ${res.error}`);
   } else {
-    log.error('api', `Report failed ${res.status}: ${res.body}`);
+    log.error('api', `Report failed ${res.status}: ${sanitizeLogBody(res.body)}`);
   }
   return false;
 }

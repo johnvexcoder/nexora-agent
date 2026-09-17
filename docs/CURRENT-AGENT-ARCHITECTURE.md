@@ -95,9 +95,10 @@ Ownership rule (README + Proxmox plugin header): Proxmox API stays authoritative
 ## 6. Authentication and secrets
 
 - **Auth:** every request carries `X-Agent-Key`; `register`/`report` also carry `X-Agent-Version`.
-- **Key sources:** `API_KEY` env var, or `API_KEY_FILE` path re-read on every request (`src/core/config.ts:85`) to support rotation without restart. Installer writes the key to `/etc/homelab-agent/agent-api-key` mode `0600`; Docker uses a Swarm secret mounted at `/run/secrets/agent_api_key`.
+- **Key sources:** `API_KEY` env var, or `API_KEY_FILE` path re-read per request (`src/core/config.ts:89`) to support rotation without restart. Installer writes the key to `/etc/homelab-agent/agent-api-key` mode `0600`; Docker uses a Swarm secret mounted at `/run/secrets/agent_api_key`.
+- **Key validation (TASK-029):** keys are validated at load and on every file re-read against `[A-Za-z0-9_-]` (1–512 chars, no whitespace/control chars). A malformed key fails fast at startup or fails the next request closed after a bad rotation, and is never transmitted or echoed in errors. Missing `hl_` prefix logs a startup warning (Core rejects such keys). The installer already enforced the same charset, so this is validation hardening only — no installed key becomes invalid.
 - **Fail-closed transport:** non-loopback HTTP is refused unless `ALLOW_INSECURE_HTTP=true` (`src/core/config.ts:58`). URL validation rejects credentials, query strings, fragments, and non-`/api` paths.
-- **No secrets in code or logs:** keys never appear in log lines; the installer validates key characters before writing.
+- **No secrets in code or logs:** keys never appear in log lines; the installer validates key characters before writing. Since TASK-029, Core response bodies are only logged as sanitized, truncated snippets (control chars stripped, ≤300 chars, `src/core/api.ts`) so a misbehaving Core cannot echo the key back into the log, flood it, or inject log lines.
 - **Hardening:** systemd unit uses `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=$STATE_DIR`, restricted address families, `UMask=0077`; Docker image runs as `node` with `read_only: true`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit`, `pids_limit`, `cpus`.
 
 ## 7. Installation and deployment

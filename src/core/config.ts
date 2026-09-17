@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { log } from './logger.js';
 import { DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, isSupportedProtocolVersion } from './protocol.js';
 
 export interface AgentConfig {
@@ -36,7 +37,7 @@ const DEFAULTS: Partial<AgentConfig> = {
 export function loadConfig(): AgentConfig {
   const dashboardUrl = env('DASHBOARD_URL');
   const apiKeyFile = env('API_KEY_FILE');
-  const apiKey = apiKeyFile ? readSecretFile(apiKeyFile) : env('API_KEY');
+  const apiKey = apiKeyFile ? readSecretFile(apiKeyFile) : validateApiKey(env('API_KEY'));
   const allowInsecureHttp = bool('ALLOW_INSECURE_HTTP', DEFAULTS.allowInsecureHttp!);
 
   if (!dashboardUrl) {
@@ -64,9 +65,6 @@ export function loadConfig(): AgentConfig {
   if (parsedDashboard.protocol === 'http:' && !loopback) {
     console.warn('[config] ALLOW_INSECURE_HTTP=true: agent credentials are not encrypted in transit');
   }
-  if (!apiKey) {
-    throw new Error('API_KEY is required');
-  }
 
   return {
     dashboardUrl: dashboardUrl.replace(/\/+$/, ''),
@@ -90,11 +88,39 @@ export function currentApiKey(config: AgentConfig): string {
   return config.apiKeyFile ? readSecretFile(config.apiKeyFile) : config.apiKey;
 }
 
+/**
+ * Core-generated API keys are `hl_` + 32 random bytes (67 chars). The Core
+ * rejects the `X-Agent-Key` header without the `hl_` discriminator, and the
+ * installer already enforces the charset below, so every conforming
+ * installation validates cleanly. The charset is intentionally strict: an
+ * invalid character (whitespace, control chars, quotes, non-ASCII) would
+ * otherwise reach the HTTP transport as a malformed header value or an
+ * undebuggable 401 at the Core.
+ */
+export const API_KEY_PATTERN = /^[A-Za-z0-9_-]{1,512}$/;
+export const API_KEY_PREFIX = 'hl_';
+
+/** Fail-closed check shared by env and file sources. Never echoed in errors. */
+export function isValidApiKey(key: unknown): key is string {
+  return typeof key === 'string' && API_KEY_PATTERN.test(key);
+}
+
+function validateApiKey(key: string): string {
+  if (!key) throw new Error('API_KEY is required');
+  if (!isValidApiKey(key)) {
+    throw new Error('Invalid API key: must be 1-512 chars of [A-Za-z0-9_-] with no spaces or control characters (use the hl_ key issued by the Core)');
+  }
+  if (!key.startsWith(API_KEY_PREFIX)) {
+    log.warn('config', 'API key does not start with the Core discriminator prefix "hl_"; the Core will reject requests. Re-issue the key from the Core admin panel.');
+  }
+  return key;
+}
+
 function readSecretFile(file: string): string {
   try {
-    const key = fs.readFileSync(file, 'utf8').trim();
-    if (!key) throw new Error('key file is empty');
-    return key;
+    const raw = fs.readFileSync(file, 'utf8').trim();
+    if (!raw) throw new Error('key file is empty');
+    return validateApiKey(raw);
   } catch (err) {
     throw new Error(`Unable to read API_KEY_FILE ${file}: ${(err as Error).message}`, { cause: err });
   }
