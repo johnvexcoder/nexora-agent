@@ -63,6 +63,8 @@ All six plugins register in `src/plugins/index.ts`. Detection at startup disable
 | Plugin | Capabilities | Poll | Event | Data sources |
 |--------|--------------|------|-------|--------------|
 | Linux | `cpu`, `memory`, `swap`, `filesystem`, `processes`, `packages`, `services`, `system_info` | 1 s | 5 s | `/proc/stat`, `/proc/meminfo`, `/proc/mounts`, `statfs`, `/proc/net/dev`, `dpkg`/`rpm`/`pacman`, `systemctl`, daemon detection via host `/proc/*/comm`, `os.cpus()` |
+
+Linux telemetry is normalized into documented structures (TASK-031): `cpu` carries `usagePercent` plus an additive per-core `coresUsage[]` (both 0–100), memory/swap/disk are reported in gigabytes with `percent`, load as `avg1/avg5/avg15`, network rates in Mbps alongside cumulative byte counters, and `uptime` as seconds. Field names already consumed by the Core's v0 parser are unchanged.
 | Docker | `containers`, `images`, `compose_projects` (also reports networks/volumes in data) | 1 s | 1 s | dockerode over `DOCKER_SOCKET`; per-container inspect+stats (1 s AbortController timeout), health/restart counts, Compose labels |
 | Proxmox VE | `node_telemetry`, `node_events`, `hardware_inventory`, `zfs_health`, `ceph_health` | 10 s | 15 s | sysfs thermal/hwmon, DMI/SMBIOS, `zpool list/status`, `ceph status --format json`, NUT `upsc`, `pvesh` node/cpuinfo. Node-local only — explicitly **not** VM/LXC inventory |
 | Sensors | `temperature`, `fan`, `voltage` | 5 s | 10 s | `sensors -j` (lm-sensors JSON) with sysfs `thermal_zone`/`hwmon` fallback |

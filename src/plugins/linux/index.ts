@@ -12,6 +12,9 @@ import type { PluginMeta, AgentEvent, CollectedMetrics, Capability } from '../..
 // ── CPU tracking state ──
 let prevIdle = 0;
 let prevTotal = 0;
+/** Per-core previous ticks for computing per-core usage percentages. */
+const prevCoreIdle: number[] = [];
+const prevCoreTotal: number[] = [];
 let prevNetRx = 0;
 let prevNetTx = 0;
 let prevNetTs = Date.now();
@@ -52,18 +55,45 @@ function readCpuUsage(): number {
   return ((totalDelta - idleDelta) / totalDelta) * 100;
 }
 
+/**
+ * Normalized per-core CPU usage percentage, one value per logical core, in
+ * the same 0–100 scale as the aggregate `cpu.usagePercent`. Uses per-core
+ * idle/total deltas from /proc/stat, mirroring the aggregate calculation.
+ * Returns one entry per `cpuN` line; the array length matches `cpu.cores`.
+ */
 function readPerCoreCpu(): number[] {
-  const lines = tryRead('/proc/stat').split('\n');
-  const cores: number[] = [];
-  for (const line of lines) {
-    if (!line.startsWith('cpu')) continue;
-    const match = line.match(/^cpu(\d+)/);
-    if (!match) continue;
-    const parts = line.split(/\s+/).slice(1).map(Number);
-    // Just return the raw ticks, we compute usage on next call
-    cores.push(parts.reduce((a, b) => a + b, 0));
+  const stats = readCpuStats();
+  const usage: number[] = [];
+  for (let i = 0; i < stats.length; i++) {
+    const s = stats[i];
+    const idleDelta = s.idle - (prevCoreIdle[i] ?? s.idle);
+    const totalDelta = s.total - (prevCoreTotal[i] ?? s.total);
+    prevCoreIdle[i] = s.idle;
+    prevCoreTotal[i] = s.total;
+    usage[i] = totalDelta > 0 ? round(((totalDelta - idleDelta) / totalDelta) * 100, 1) : 0;
   }
-  return cores;
+  // Drop stale trailing entries if the visible core count shrank.
+  prevCoreIdle.length = stats.length;
+  prevCoreTotal.length = stats.length;
+  return usage;
+}
+
+/**
+ * Normalized idle/total CPU ticks per logical core from /proc/stat.
+ * Only the `cpuN` aggregate lines are included (the top-level `cpu` line is
+ * the sum of all cores and is handled by the aggregate readers).
+ */
+function readCpuStats(): Array<{ idle: number; total: number }> {
+  const lines = tryRead('/proc/stat').split('\n');
+  const stats: Array<{ idle: number; total: number }> = [];
+  for (const line of lines) {
+    if (!/^cpu\d/.test(line)) continue;
+    const parts = line.split(/\s+/).slice(1).map(Number);
+    const idle = parts[3] ?? 0;
+    const total = parts.reduce((a, b) => a + b, 0);
+    stats.push({ idle, total });
+  }
+  return stats;
 }
 
 function readSwap(): { totalGb: number; usedGb: number; percent: number } {
@@ -324,6 +354,30 @@ async function detectTags(): Promise<Record<string, { installed: boolean; runnin
   return tags;
 }
 
+/**
+ * LinuxPlugin — Core Linux system telemetry (CPU, memory, swap, filesystem,
+ * processes, packages, services, system info).
+ *
+ * Normalized data structures (TASK-031). Units and shapes are stable and
+ * documented; only additive fields have been added since the original
+ * implementation so the Core's v0 parser keeps working:
+ *
+ *   cpu    { usagePercent, cores, coresUsage[], model, speedMhz }
+ *          usagePercent & coresUsage are 0–100 percentages.
+ *   memory { totalGb, usedGb, freeGb, availableGb, percent }
+ *          Memory is reported in gigabytes; `percent` is used/total.
+ *   swap   { totalGb, usedGb, percent }        (only when swap exists)
+ *   load   { avg1, avg5, avg15 }
+ *   disk   { root, filesystems[] }   each { device, mount, totalGb, usedGb, percent }
+ *   network{ downMbps, upMbps, rxBytes, txBytes, interfaces[] }
+ *          Rates are megabits per second; counters are cumulative bytes.
+ *   uptime Number (seconds since boot)
+ *   processes { total, users }
+ *   services  { running[] }
+ *   packages  { count }                        (only when a pkg manager exists)
+ *   system    { hostname, arch, kernel }
+ *   tags      Record<tag, { installed, running }>
+ */
 export class LinuxPlugin extends Plugin {
   meta: PluginMeta = {
     id: 'linux',
@@ -380,6 +434,7 @@ export class LinuxPlugin extends Plugin {
       cpu: {
         usagePercent: cpuPercent,
         cores: cpus.length,
+        coresUsage: readPerCoreCpu(),
         model: cpus[0]?.model ?? 'unknown',
         speedMhz: cpus[0]?.speed ?? 0,
       },
