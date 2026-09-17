@@ -66,3 +66,18 @@ test('linux plugin omits swap/packages metrics the host does not support', async
     assert.ok(!('packages' in metrics), 'packages metric absent when no package manager exists');
   }
 });
+
+test('linux plugin normalizes per-core CPU usage to match core count', async () => {
+  const plugin = new LinuxPlugin();
+  plugin.init(ctx);
+  await plugin.probeCapabilities();
+  const metrics: CollectedMetrics = await plugin.collect();
+  const cpu = metrics.cpu as { cores: number; coresUsage?: number[] } | undefined;
+  assert.ok(cpu, 'cpu metric present');
+  assert.ok(cpu.cores >= 1, 'host exposes at least one core');
+  assert.ok(Array.isArray(cpu.coresUsage), 'coresUsage is an array (TASK-031 normalization)');
+  assert.equal(cpu.coresUsage!.length, cpu.cores, 'one per-core usage entry per logical core');
+  for (const u of cpu.coresUsage!) {
+    assert.ok(typeof u === 'number' && u >= 0 && u <= 100, `per-core usage is 0-100, got ${u}`);
+  }
+});

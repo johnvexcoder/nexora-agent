@@ -162,14 +162,16 @@ npm test             # node --import tsx --test src/test/**/*.test.ts
 Baseline: typecheck, lint, tests (38, incl. TASK-028 identity/registration coverage), and build all pass. CI (`.github/workflows/ci.yml`) runs `lint`, `typecheck`, `test`, `build`, `npm audit --omit=dev`, and `docker build`.
 
 Current coverage:
-- `api.test.ts` — config validation rejection paths, event transport auth/failure behavior, v0 flat bodies, v1 envelopes, the automatic v0 downgrade against an older Core, the canonical `hostId` echo on register, and the `409` conflict-no-downgrade path (real local HTTP server).
-- `config.test.ts` — fail-closed HTTP refusal, `API_KEY_FILE` reload, and `PROTOCOL_VERSION` parsing/validation.
+- `api.test.ts` — config validation rejection paths, event transport auth/failure behavior, v0 flat bodies, v1 envelopes, the automatic v0 downgrade against an older Core, the canonical `hostId` echo on register, the `409` conflict-no-downgrade path (real local HTTP server), and sanitized log output (TASK-029).
+- `config.test.ts` — fail-closed HTTP refusal, `API_KEY_FILE` reload, `PROTOCOL_VERSION` parsing/validation, API-key format/`hl_` validation, and `STATE_DIR` permission safety (TASK-035).
 - `event-queue.test.ts` — durable queue persistence and file mode.
 - `identity.test.ts` — node identity resolution/persistence, stable identity across restarts, `HOST_ID` pinning, corruption recovery, and the adoption/rotation rules.
-- `capabilities.test.ts` / `plugin-availability.test.ts` — capability discovery and sensor availability.
+- `capabilities.test.ts` / `plugin-availability.test.ts` — capability discovery, sensor availability, Linux per-core CPU normalization, SMART graceful-unsupported probing, and swap/packages omission (TASK-032/TASK-031/TASK-026).
 - `protocol.test.ts` — protocol constants and single-source version consistency.
+- `agent-reconnect.test.ts` — reconnect backoff growth/cap and registration-demotion threshold (TASK-030).
+- `diagnostics.test.ts` — the `--diagnose` report never leaks the API key (TASK-034).
 
-There are no plugin collector unit tests; plugin behavior is validated in the field through auto-detection and graceful degradation.
+There are no plugin collector unit tests for the Proxmox/SMART/Docker collectors against live backends; plugin behavior is validated in the field through auto-detection and graceful degradation.
 
 ## 11. Core coupling
 
