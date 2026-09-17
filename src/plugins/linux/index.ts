@@ -257,10 +257,12 @@ async function getPackageCount(): Promise<number> {
   return 0;
 }
 
-async function getRunningServices(): Promise<string[]> {
-  const out = await tryExec('systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null');
-  if (!out) return [];
-  return out.split('\n').filter(Boolean).map((l) => l.split(/\s+/)[0]).slice(0, 50);
+async function getServicesStatus(): Promise<{ running: string[]; runningCount: number; failedCount: number }> {
+  const runningOut = await tryExec('systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null');
+  const failedOut = await tryExec('systemctl list-units --type=service --state=failed --no-legend --no-pager 2>/dev/null');
+  const running = runningOut ? runningOut.split('\n').filter(Boolean).map((l) => l.split(/\s+/)[0]).slice(0, 50) : [];
+  const failedCount = failedOut ? failedOut.split('\n').filter(Boolean).length : 0;
+  return { running, runningCount: running.length, failedCount };
 }
 
 // ── System Tags ────────────────────────────────────────────────────────────
@@ -373,7 +375,7 @@ async function detectTags(): Promise<Record<string, { installed: boolean; runnin
  *          Rates are megabits per second; counters are cumulative bytes.
  *   uptime Number (seconds since boot)
  *   processes { total, users }
- *   services  { running[] }
+ *   services  { running[], runningCount, failedCount }   (normalized, TASK-033)
  *   packages  { count }                        (only when a pkg manager exists)
  *   system    { hostname, arch, kernel }
  *   tags      Record<tag, { installed, running }>
@@ -460,9 +462,7 @@ export class LinuxPlugin extends Plugin {
         total: getProcessCount(),
         users: await getLoggedInUsers(),
       },
-      services: {
-        running: await getRunningServices(),
-      },
+      services: await getServicesStatus(),
       tags: await detectTags(),
       system: {
         hostname: os.hostname(),

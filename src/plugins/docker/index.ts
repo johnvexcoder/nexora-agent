@@ -150,7 +150,7 @@ export class DockerPlugin extends Plugin {
           image: c.Image,
           state: c.State,
           running: c.State === 'running',
-          health: c.Labels?.['maintainer'] ? 'unknown' : 'unknown',
+          health: 'unknown',
           restartCount: 0,
           ports: (c.Ports ?? [])
             .filter((p: any) => p.PublicPort)
