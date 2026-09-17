@@ -51,7 +51,7 @@ The Agent Core owns everything that is not data collection:
 - **Event engine** (`src/core/event-engine.ts`): `observeState()` emits events only on state transitions (first observation emits none); `observeThresholds()` fires warning/critical transitions.
 - **Durable delivery** (`src/core/event-queue.ts`): events persist to `STATE_DIR/pending-events.json` with atomic tmp+rename writes, mode `0600`; the queue is capped at 500 events and loaded at startup.
 - **Delta reporting** (`src/core/agent.ts:95`): only freshly collected plugin data is sent per cycle; the Core backend merges deltas into its view of the agent.
-- **Retry/backoff** (`src/core/agent.ts:169`): consecutive report failures back off exponentially (1 s → max 300 s) with jitter, up to 10 failures. Events use exponential backoff up to 300 s. Delivery failures retain the queue.
+- **Retry/backoff** (`src/core/agent.ts:169`): consecutive report failures back off exponentially (1 s → max 300 s) with jitter, up to 10 failures. Events use exponential backoff up to 300 s. Delivery failures retain the queue. The backoff grows monotonically, so there is no tight reconnect loop; after 10 consecutive report failures the agent drops its registration and re-registers on the next cycle, so a long outage that lets the Core rotate the key or re-provision the agent row self-heals (TASK-030).
 - **Health state** (`src/core/agent.ts:118`): `STATE_DIR/health.json` records `checkedAt`, `lastSuccessAt`, `pollInterval`; `healthcheck.ts` exits 1 when stale (>120 s since check, or `lastSuccessAt` older than `max(600 s, 3×pollInterval)`).
 
 Plugins never perform HTTP, authentication, or retries — that responsibility is confined to the Agent Core (`src/core/plugin.ts:16`).

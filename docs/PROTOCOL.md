@@ -95,7 +95,8 @@ double as legitimate "no data" values and cannot be distinguished by context.
 
 - Delta reporting: only freshly collected plugin data is transmitted; the Core merges deltas.
 - Durable event queue: `STATE_DIR/pending-events.json`, atomic tmp+rename, mode `0600`, capped at 500 events; events are removed only after a 2xx `/agent/events` response.
-- Exponential backoff with jitter (1 s → max 300 s, cap 10 failures) for reports and events.
+- Exponential backoff with jitter (1 s → max 300 s, cap 10 failures) for reports and events. The backoff grows monotonically, so there is no tight reconnect loop.
+- Self-healing reconnection (TASK-030): after `MAX_REPORT_FAILURES` (10) consecutive report failures the agent treats its registration as stale, drops it and re-registers on the next cycle — refreshing identity/key alignment after a long outage where the Core rotated the API key or re-provisioned the agent row. The demotion is still governed by the 300 s backoff, so it never tight-loops. A successful report resets the failure counter.
 - Failed registration is retried on the next report cycle; an identity conflict (`409`) rotates a non-pinned identity once (see "Node identity").
 - Health state persisted to `STATE_DIR/health.json`; `healthcheck.ts` fails when stale.
 

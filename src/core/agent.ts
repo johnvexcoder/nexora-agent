@@ -11,6 +11,46 @@ import { loadEventQueue, saveEventQueue } from './event-queue.js';
 import { AGENT_VERSION } from './protocol.js';
 
 /**
+ * Consecutive report failures before the agent treats its registration as
+ * stale, drops it and re-registers on the next cycle. This makes reconnect
+ * self-healing: after a long outage where the Core rotated the API key or
+ * re-provisioned the agent row, the agent re-establishes identity/key
+ * alignment instead of sending reports into the void forever. The value is
+ * aligned with the report backoff cap (300 s), so demotion never tight-loops.
+ */
+export const MAX_REPORT_FAILURES = 10;
+/** Report/event reconnect backoff ceiling (ms). */
+export const MAX_BACKOFF_MS = 300_000;
+/** Report/event reconnect backoff base (ms). */
+export const BASE_BACKOFF_MS = 1_000;
+
+/**
+ * Exponential backoff with jitter for report/event delivery, capped at
+ * `maxMs`. Failures are 1-indexed. Pure and deterministic when `jitter` is
+ * fixed, so reconnect behavior is unit-testable without wall-clock flakiness.
+ * Growing monotonically with `failures` guarantees no tight reconnect loop.
+ */
+export function computeBackoffMs(
+  failures: number,
+  jitter = Math.random(),
+  baseMs = BASE_BACKOFF_MS,
+  maxMs = MAX_BACKOFF_MS,
+): number {
+  const baseDelay = Math.min(maxMs, baseMs * 2 ** (Math.max(failures, 1) - 1));
+  const jitterMs = Math.floor(jitter * Math.max(250, baseDelay * 0.2));
+  return baseDelay + jitterMs;
+}
+
+/**
+ * Decide whether to demote a registered agent back to unregistered so the
+ * next cycle re-registers (refreshing identity/key alignment after a
+ * prolonged outage or Core-side re-provisioning).
+ */
+export function shouldDemoteRegistration(registered: boolean, failures: number): boolean {
+  return registered && failures >= MAX_REPORT_FAILURES;
+}
+
+/**
  * The Agent Core orchestrates everything.
  *
  * RULES:
@@ -173,11 +213,18 @@ export class Agent {
   }
 
   private scheduleReportRetry(): void {
-    this.reportFailures = Math.min(this.reportFailures + 1, 10);
-    const baseMs = Math.min(300_000, 1_000 * 2 ** (this.reportFailures - 1));
-    const jitterMs = Math.floor(Math.random() * Math.max(250, baseMs * 0.2));
-    this.nextReportAt = Date.now() + baseMs + jitterMs;
-    log.warn('agent', `Dashboard reporting paused for ${Math.ceil((baseMs + jitterMs) / 1000)}s after ${this.reportFailures} consecutive failure(s)`);
+    this.reportFailures = Math.min(this.reportFailures + 1, MAX_REPORT_FAILURES);
+    const delayMs = computeBackoffMs(this.reportFailures);
+    this.nextReportAt = Date.now() + delayMs;
+    log.warn('agent', `Dashboard reporting paused for ${Math.ceil(delayMs / 1000)}s after ${this.reportFailures} consecutive failure(s)`);
+    // Self-healing reconnect: after sustained failures (e.g. the Core rotated
+    // the API key or re-provisioned the agent row during an outage), drop the
+    // registration so the next cycle re-registers instead of sending reports
+    // into the void. Still governed by the exponential backoff, so no tight loop.
+    if (shouldDemoteRegistration(this.registered, this.reportFailures)) {
+      this.registered = false;
+      log.warn('agent', `Sustained dashboard failures (${MAX_REPORT_FAILURES}); re-registering on next cycle to refresh identity/key alignment`);
+    }
   }
 
   /**
