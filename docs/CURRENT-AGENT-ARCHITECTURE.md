@@ -73,6 +73,8 @@ Container/service telemetry is normalized (TASK-033): the Docker plugin reports 
 | Proxmox VE | `node_telemetry`, `node_events`, `hardware_inventory`, `zfs_health`, `ceph_health` | 10 s | 15 s | sysfs thermal/hwmon, DMI/SMBIOS, `zpool list/status`, `ceph status --format json`, NUT `upsc`, `pvesh` node/cpuinfo. Node-local only — explicitly **not** VM/LXC inventory |
 | Sensors | `temperature`, `fan`, `voltage` | 5 s | 10 s | `sensors -j` (lm-sensors JSON) with sysfs `thermal_zone`/`hwmon` fallback |
 | SMART | `disk_health` | 10 min | 60 s | `lsblk` device discovery, `smartctl -a -j` (NVMe + ATA attribute parsing) with text fallback |
+
+SMART invokes `smartctl` via `execFile` with the device passed as an argument (no shell) and validates the device path against `/dev/[A-Za-z0-9._-]+` (TASK-040), eliminating a shell-command-injection vector from `lsblk`-discovered device names.
 | Network | `network_interfaces`, `gateway`, `dns`, `public_ip`, `latency`, `packet_loss` | 5 s | 10 s | `/sys/class/net`, `ip route`, `/etc/resolv.conf`, `ping`, external IP services (`api.ipify.org`, `ifconfig.me/ip`, `icanhazip.com`) with a 15 min cache |
 
 Ownership rule (README + Proxmox plugin header): Proxmox API stays authoritative for VM/LXC inventory, cluster, storage, snapshots, HA, backups, replication, task history. The agent owns node-local enrichment (temps, fans, SMART, packages, services, ZFS/Ceph node health, UPS, hardware inventory).

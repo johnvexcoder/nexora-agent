@@ -1,7 +1,8 @@
 import fs from 'node:fs';
-import { exec } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 import { Plugin } from '../../core/plugin.js';
 import { observeState } from '../../core/event-engine.js';
 import { log } from '../../core/logger.js';
@@ -13,6 +14,33 @@ async function tryExec(cmd: string, timeout = 10000): Promise<string> {
     return stdout.trim();
   } catch (err: any) {
     log.warn('smart', `tryExec failed for "${cmd}": ${err.message}`);
+    return '';
+  }
+}
+
+/**
+ * Security hardening (TASK-040): run smartctl WITHOUT a shell, passing the
+ * device as an argument array. Device names are discovered from `lsblk`
+ * output and previously interpolated into `sh -c` command strings — a
+ * shell-command-injection vector. With `execFile` no shell is spawned, so a
+ * crafted device name cannot execute commands. As defense in depth, only
+ * plain device paths are accepted.
+ */
+const SAFE_DEVICE_RE = /^\/dev\/[A-Za-z0-9._-]+$/;
+export function isSafeDevice(device: string): boolean {
+  return SAFE_DEVICE_RE.test(device);
+}
+
+async function smartctl(args: string[], device: string, timeout = 10000): Promise<string> {
+  if (!isSafeDevice(device)) {
+    log.warn('smart', `Refusing to query unsafe device name: "${device}"`);
+    return '';
+  }
+  try {
+    const { stdout } = await execFileAsync('smartctl', [...args, device], { encoding: 'utf-8', timeout });
+    return stdout.trim();
+  } catch (err: any) {
+    log.warn('smart', `smartctl failed for "${device}": ${err.message}`);
     return '';
   }
 }
@@ -81,7 +109,7 @@ export class SmartPlugin extends Plugin {
   private async hasSmartDrives(): Promise<boolean> {
     const drives = await this.findDrives();
     for (const device of drives) {
-      const out = await tryExec(`smartctl -i -j ${device} 2>/dev/null`);
+      const out = await smartctl(['-i', '-j'], device);
       if (!out) continue;
       try {
         const parsed = JSON.parse(out) as { smart_support?: { available?: boolean } };
@@ -160,7 +188,7 @@ export class SmartPlugin extends Plugin {
 
   private async collectDrive(device: string): Promise<SmartDrive | null> {
     // Try JSON output first
-    const jsonOut = await tryExec(`smartctl -a -j ${device} 2>/dev/null`);
+    const jsonOut = await smartctl(['-a', '-j'], device);
     if (jsonOut) {
       try {
         return this.parseSmartJson(device, JSON.parse(jsonOut));
@@ -168,7 +196,7 @@ export class SmartPlugin extends Plugin {
     }
 
     // Fallback: text output parsing
-    const textOut = await tryExec(`smartctl -a ${device} 2>/dev/null`);
+    const textOut = await smartctl(['-a'], device);
     if (!textOut) return null;
 
     return this.parseSmartText(device, textOut);
