@@ -460,7 +460,8 @@ backward compatible:
 
 See [docs/PROTOCOL.md](docs/PROTOCOL.md) and
 [docs/CURRENT-AGENT-ARCHITECTURE.md](docs/CURRENT-AGENT-ARCHITECTURE.md) for the
-full protocol and architecture reference.
+full protocol and architecture reference. The cross-repository wire contract is
+shared with Nexora Core in the workspace at `docs/CORE-AGENT-PROTOCOL.md`.
 
 ---
 
