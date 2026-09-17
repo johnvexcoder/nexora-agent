@@ -31,6 +31,8 @@ Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware se
 - [Configuration](#configuration)
 - [Security](#security)
 - [Maintenance & Monitoring](#maintenance--monitoring)
+- [Troubleshooting](#troubleshooting)
+- [Compatibility & Migration](#compatibility--migration)
 - [Adding a Plugin](#adding-a-plugin)
 - [Extending](#extending)
 - [Requirements](#requirements)
@@ -349,6 +351,116 @@ Requires the host root and Docker socket mounted (see `docker-compose.yml`). For
 ```bash
 curl -s http://localhost:4000/api/admin/agents -H "Authorization: Bearer YOUR_SESSION" | jq
 ```
+
+---
+
+## Troubleshooting
+
+### Run a secret-safe diagnostic report
+
+```bash
+sudo -u nexora-agent ./dist/index.js --diagnose
+# or, for a systemd install:
+sudo /opt/homelab-agent/node_modules/.bin/tsx /opt/homelab-agent/src/index.ts --diagnose
+```
+
+`--diagnose` (TASK-034) prints a structured, operator-facing report covering the
+most common failure areas — **connection**, **version** and **capabilities** —
+then exits without starting the agent. It reports the dashboard scheme/host,
+whether an API key is set (env or file), the agent/protocol versions, node
+identity, enabled plugins, the capability list, and health state. It never
+prints the API key or any secret.
+
+### Agent not showing as online
+
+1. Check the service and its logs:
+   ```bash
+   sudo systemctl status homelab-agent
+   sudo journalctl -u homelab-agent -f
+   ```
+2. Verify the API key starts with the `hl_` discriminator. A key that does not
+   start with `hl_` logs a startup warning and will be rejected by Core — re-issue
+   the key from the dashboard. Invalid characters cause a fail-fast at startup.
+3. Verify `DASHBOARD_URL` ends in `/api` and uses HTTPS (or `ALLOW_INSECURE_HTTP=true`
+   only for a trusted private LAN). The agent refuses insecure HTTP to a
+   non-loopback host otherwise.
+4. Confirm the node identity is valid. An unsafe `HOST_ID` (control characters,
+   quotes/backslashes, >128 chars) fails at startup with a clear message.
+
+### Health keeps going stale
+
+`STATE_DIR/health.json` records the last successful report. If the container
+health probe or systemd unit reports stale state, the agent cannot reach the
+Core — see the reconnect section in [docs/PROTOCOL.md](docs/PROTOCOL.md). The
+agent backs off exponentially (up to 300 s) and re-registers after sustained
+failures, so a temporary outage self-heals without operator action.
+
+### Registration conflicts (409) / identity mismatch
+
+A `409` from Core means the node identity is already claimed (e.g. a cloned VM).
+A non-pinned identity rotates once automatically. If you pinned the identity with
+`HOST_ID`, you must re-provision the Core agent row for that key.
+
+### Capabilities missing
+
+Only capabilities the host *actually supports* are advertised (TASK-026). Install
+the relevant tool and restart: `lm-sensors` (temperature/fan/voltage), `smartctl`
+(disk health), a package manager (packages), Docker (containers). `--diagnose`
+shows which capabilities the agent currently reports.
+
+### Key rotation
+
+Replace the file pointed to by `API_KEY_FILE` (mode `0600`) — the new key takes
+effect on the next request with no restart. An invalid rotated key fails that
+request closed (it is never sent over the wire).
+
+---
+
+## Compatibility & Migration
+
+### Wire protocol versioning
+
+The agent speaks a **versioned** protocol to Core (TASK-027):
+
+- **v0 (default, `PROTOCOL_VERSION=0`)** — the implicit flat format the current
+  Core understands. Bodies are sent as-is with no `protocolVersion` field and no
+  `X-Protocol-Version` header.
+- **v1 (`PROTOCOL_VERSION=1`, opt-in)** — requests gain an `X-Protocol-Version: 1`
+  header and the body is wrapped in a versioned envelope
+  (`protocolVersion`, `agentVersion`, `nodeId`, `hostname`, `mac` when present,
+  `timestamp`, `payload`). **Only enable v1 once your Core parses v1 envelopes.**
+- **Automatic downgrade** — if the dashboard rejects a newer envelope shape
+  (400/404/406/415/422/501), the agent downgrades once to v0 for the process
+  lifetime. Auth failures (401/403) and server errors (5xx) never trigger a
+  downgrade.
+
+Set `PROTOCOL_VERSION` to a value this build cannot emit and the agent fails at
+startup rather than mis-negotiating a format.
+
+### Migrating from HomeLab-Agent
+
+Nexora Agent is the evolution of HomeLab-Agent. Migration is intentionally
+backward compatible:
+
+- **Configuration is unchanged** — `DASHBOARD_URL`, `API_KEY`/`API_KEY_FILE`,
+  `STATE_DIR`, plugin and protocol settings all carry over as-is.
+- **Existing API keys stay valid** — the installer already enforced the
+  `[A-Za-z0-9_-]` charset, so all installed keys validate cleanly; validation
+  hardening added in TASK-029 does not invalidate any existing key.
+- **State is preserved** — `STATE_DIR` (pending-event queue, node identity,
+  health) is retained across installs; the installer archives a reviewed tag and
+  never wipes configuration or state.
+- **Node identity is stable** — the persisted node identity (TASK-028) survives
+  restarts and renames; the agent adopts Core's canonical `hostId` and rotates a
+  clone conflict automatically.
+- **How to migrate:** back up `/etc/homelab-agent` (config + key) and
+  `/var/lib/homelab-agent` (state), then install the reviewed Nexora tag with the
+  same `--dashboard-url` and `--api-key-file`. The service comes up with the same
+  identity and resumes reporting.
+
+See [docs/PROTOCOL.md](docs/PROTOCOL.md) and
+[docs/CURRENT-AGENT-ARCHITECTURE.md](docs/CURRENT-AGENT-ARCHITECTURE.md) for the
+full protocol and architecture reference.
 
 ---
 
