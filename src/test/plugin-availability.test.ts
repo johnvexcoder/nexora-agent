@@ -2,10 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SensorsPlugin } from '../plugins/sensors/index.js';
 import { LinuxPlugin } from '../plugins/linux/index.js';
+import { SmartPlugin } from '../plugins/smart/index.js';
 import type { CollectedMetrics } from '../types/index.js';
 import type { PluginContext } from '../core/plugin.js';
 
 const ctx: PluginContext = { hostId: 'h1', hostName: 'host', dockerSocket: '/no-socket' };
+
+test('smart plugin gracefully reports disk_health unavailable when no drive exposes SMART', async () => {
+  const plugin = new SmartPlugin();
+  plugin.init(ctx);
+  // When smartctl / readable SMART drives are absent (typical CI), the plugin
+  // must not advertise disk_health and must still collect without fabricating
+  // a PASSED/FAILED status.
+  const caps = await plugin.probeCapabilities();
+  if (!caps.includes('disk_health')) {
+    const metrics: CollectedMetrics = await plugin.collect();
+    assert.ok(!('failingCount' in metrics && (metrics.failingCount as number) > 0),
+      'no fabricated failures when disk_health is unavailable');
+  }
+});
 
 test('sensors plugin never reports an unsupported sensor as zero', async () => {
   const plugin = new SensorsPlugin();

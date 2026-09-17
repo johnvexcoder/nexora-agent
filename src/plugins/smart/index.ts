@@ -5,7 +5,7 @@ const execAsync = promisify(exec);
 import { Plugin } from '../../core/plugin.js';
 import { observeState } from '../../core/event-engine.js';
 import { log } from '../../core/logger.js';
-import type { PluginMeta, AgentEvent, CollectedMetrics } from '../../types/index.js';
+import type { PluginMeta, AgentEvent, CollectedMetrics, Capability } from '../../types/index.js';
 
 async function tryExec(cmd: string, timeout = 10000): Promise<string> {
   try {
@@ -59,6 +59,38 @@ export class SmartPlugin extends Plugin {
     // Check if there are any drives
     const drives = await this.findDrives();
     return drives.length > 0;
+  }
+
+  /**
+   * Graceful unsupported state (TASK-032): `disk_health` is only claimed when
+   * at least one block device actually exposes SMART support. Drives that
+   * exist without SMART (e.g. some USB/RAID bridges or a device behind a
+   * passthrough the tools cannot read) must not downgrade to a fabricated
+   * `PASSED`/`FAILED`; instead the capability is simply not advertised.
+   * Uses `smartctl -i` (device info) so the probe stays cheap — it does not
+   * run a full `-a` health scan at startup.
+   */
+  async probeCapabilities(): Promise<Capability[]> {
+    const supportsSmart = await this.hasSmartDrives();
+    const caps: Capability[] = supportsSmart ? ['disk_health'] : [];
+    this.setAvailableCapabilities(caps);
+    return caps;
+  }
+
+  /** Whether any block device reports SMART as available. */
+  private async hasSmartDrives(): Promise<boolean> {
+    const drives = await this.findDrives();
+    for (const device of drives) {
+      const out = await tryExec(`smartctl -i -j ${device} 2>/dev/null`);
+      if (!out) continue;
+      try {
+        const parsed = JSON.parse(out) as { smart_support?: { available?: boolean } };
+        if (parsed.smart_support?.available === true) return true;
+      } catch {
+        // unparseable device — try the next one
+      }
+    }
+    return false;
   }
 
   async collect(): Promise<CollectedMetrics> {

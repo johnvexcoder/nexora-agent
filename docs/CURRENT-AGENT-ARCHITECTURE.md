@@ -60,6 +60,8 @@ Plugins never perform HTTP, authentication, or retries — that responsibility i
 
 All six plugins register in `src/plugins/index.ts`. Detection at startup disables any plugin whose environment/tools are missing; capability reporting is therefore capability-based, and missing metrics are represented explicitly (`null` / empty) rather than fabricated. Since TASK-026 each enabled plugin additionally runs `probeCapabilities()` at startup (`src/core/plugin.ts`), which narrows its declared capability set to the telemetry types the host actually supports (e.g. sensors probes `temperature`/`fan`/`voltage` independently; Proxmox drops `zfs_health`/`ceph_health` when no pools/cluster exist). The report exposes this via `capabilities[]` (available only) plus the additive `capabilityDetails[]` (`available` + `probedAt` per capability), so the Core can tell an unsupported sensor apart from a zero-valued reading.
 
+Optional hardware telemetry (TASK-032) sits behind capabilities with graceful unsupported states: the SMART plugin probes `disk_health` via `smartctl -i -j` and only advertises it when a drive actually exposes SMART support, and the sensors plugin reports `cpuTempC`/`maxTempC` as `null` (never fabricated) when no temperature source exists.
+
 | Plugin | Capabilities | Poll | Event | Data sources |
 |--------|--------------|------|-------|--------------|
 | Linux | `cpu`, `memory`, `swap`, `filesystem`, `processes`, `packages`, `services`, `system_info` | 1 s | 5 s | `/proc/stat`, `/proc/meminfo`, `/proc/mounts`, `statfs`, `/proc/net/dev`, `dpkg`/`rpm`/`pacman`, `systemctl`, daemon detection via host `/proc/*/comm`, `os.cpus()` |
