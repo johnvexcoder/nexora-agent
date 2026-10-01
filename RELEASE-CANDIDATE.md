@@ -1,6 +1,6 @@
 # Nexora Agent — Release Candidate Report
 
-Status: release candidate (TASK-042)
+Status: release candidate (TASK-042; later local changes remain uncommitted)
 Branch: `nexora/redesign-agent`
 Version: 2.1.0
 
@@ -35,9 +35,9 @@ Version: 2.1.0
 
 ## Known issues / limitations
 
-- `getPackageCount()` runs a full `dpkg -l`/`rpm -qa`/`pacman -Q` inventory on the 1 s poll
-  with no cache — potential CPU/IO cost on hosts with very large package sets
-  (`src/plugins/linux/index.ts`). Acceptable for homelab scale.
+- Package inventory is cached for five minutes in `src/plugins/linux/index.ts` to avoid
+  repeating full package-manager queries on every telemetry poll. Counts may be up to five
+  minutes old; this change still needs observation on a clean host.
 - No collector unit tests for the Proxmox/SMART/Docker plugins against live backends;
   behavior is validated through auto-detection and graceful degradation in the field.
 - Code poll/event defaults (`2000`/`1000` ms) differ from the installer's recommended

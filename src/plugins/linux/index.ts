@@ -396,6 +396,17 @@ export class LinuxPlugin extends Plugin {
   // plugin is gathered outside the registry's init flow.
   private hasSwapSpace = true;
   private hasPkgManager = true;
+  private packageCountCache: { count: number; expiresAt: number } | null = null;
+
+  private async cachedPackageCount(): Promise<number> {
+    const now = Date.now();
+    if (this.packageCountCache && now < this.packageCountCache.expiresAt) {
+      return this.packageCountCache.count;
+    }
+    const count = await getPackageCount();
+    this.packageCountCache = { count, expiresAt: Date.now() + 5 * 60_000 };
+    return count;
+  }
 
   async detect(): Promise<boolean> {
     // Always available on Linux
@@ -472,7 +483,7 @@ export class LinuxPlugin extends Plugin {
     };
     // Only report telemetry the host actually supports.
     if (this.hasSwapSpace) metrics.swap = readSwap();
-    if (this.hasPkgManager) metrics.packages = { count: await getPackageCount() };
+    if (this.hasPkgManager) metrics.packages = { count: await this.cachedPackageCount() };
     return metrics;
   }
 

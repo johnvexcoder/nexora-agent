@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, nexora/redesign-agent]
 
 permissions:
   contents: read
@@ -23,4 +23,4 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
-      - run: docker build -t homelab-agent:ci .
+      - run: docker build -t nexora-agent:ci .

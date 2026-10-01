@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/johnvexcoder/Nexora/main/frontend/public/favicon.svg" width="110" height="110" alt="Nexora icon" />
+<img src="https://raw.githubusercontent.com/johnvexcoder/nexora-lab/refs/heads/nexora/redesign/frontend/public/favicon.svg" width="110" height="110" alt="Nexora Lab icon" />
 
 # Nexora Agent
 
-**Modular, plugin-based system telemetry agent for [Nexora](https://github.com/johnvexcoder/Nexora).**
+**Modular, plugin-based system telemetry agent for [Nexora Lab](https://github.com/johnvexcoder/nexora-lab).**
 
-Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware sensors, SMART disk health, and network data — then reports securely to Nexora Core.
+Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware sensors, SMART disk health, and network data — then reports securely to Nexora Lab.
 
 **v2.1.0**
 
@@ -45,7 +45,7 @@ Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware se
 
 Nexora Agent runs on every host in your infrastructure and reports **node-local telemetry** that the Proxmox API does **not** expose — temperatures, fan speeds, SMART health, kernel information, local services, and more.
 
-The agent and the Proxmox API are **not competitors**. They are two independent data providers. The Nexora backend merges data from both into a single unified model. The frontend never knows whether information came from the Proxmox API or the agent.
+The agent and the Proxmox API are two independent data providers. The Nexora Lab backend merges data from both into a single unified model. The frontend never needs to know whether information came from the Proxmox API or the agent.
 
 | Proxmox API (authoritative) | Nexora Agent (enrichment) |
 |---|---|
@@ -94,7 +94,7 @@ The agent and the Proxmox API are **not competitors**. They are two independent 
                           report ────►
 
 ┌────────────────────────────────────────────────────────────────┐
-│              Nexora Dashboard (backend)                    │
+│              Nexora Lab (backend)                           │
 │  merges Agent + Proxmox data into a unified model              │
 │  telemetry engine · history · alerts · WebSocket               │
 └────────────────────────────────────────────────────────────────┘
@@ -199,7 +199,7 @@ The backend combines these with Proxmox events into a unified event timeline.
 
 - Node.js ≥ 24 (the installer handles this automatically)
 - Linux (any distribution)
-- Network access to the Nexora frontend proxy (`https://<dashboard-host>/api`, or explicit private-LAN HTTP)
+- Network access to the Nexora Lab frontend proxy (`https://<dashboard-host>/api`, or explicit private-LAN HTTP)
 
 ### Quick Install (recommended)
 
@@ -212,7 +212,7 @@ sudo ./install.sh --dashboard-url https://DASHBOARD_HOST/api \
 ### Manual Install
 
 ```bash
-git clone https://github.com/johnvexcoder/HomeLab-Agent.git /opt/homelab-agent
+git clone https://github.com/johnvexcoder/nexora-agent.git /opt/homelab-agent
 cd /opt/homelab-agent
 sudo ./install.sh --dashboard-url https://DASHBOARD_HOST/api \
   --api-key-file /secure/path/agent-api-key
@@ -221,10 +221,11 @@ sudo ./install.sh --dashboard-url https://DASHBOARD_HOST/api \
 ### Docker
 
 ```bash
-git clone https://github.com/johnvexcoder/HomeLab-Agent.git
-cd HomeLab-Agent
-# Edit docker-compose.yml with your DASHBOARD_URL and API_KEY
-docker compose up -d
+git clone https://github.com/johnvexcoder/nexora-agent.git
+cd nexora-agent
+# Follow PRODUCTION.md to configure DASHBOARD_URL and the protected Agent key file.
+docker compose config --quiet
+docker compose up -d --build
 ```
 
 ### What the Installer Does
@@ -252,7 +253,7 @@ The agent appears in your dashboard within **10–15 seconds** with status **onl
 
 ### Step 1: Create an Agent Entry in the Dashboard
 
-Log into your Nexora dashboard at `http://DASHBOARD_IP:3000`, navigate to **Settings → Agents → New Agent**:
+Log into your Nexora Lab dashboard at `http://DASHBOARD_IP:3000`, navigate to **Settings → Agents → New Agent**:
 
 | Field | PVE0 Example | debian02 Example |
 |-------|-------------|-----------------|
@@ -297,7 +298,7 @@ All configuration happens via environment variables (set in `.env` or systemd en
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DASHBOARD_URL` | *required* | Dashboard API URL (e.g. `https://homelab.home.arpa/api`) |
+| `DASHBOARD_URL` | *required* | Dashboard API URL (e.g. `https://nexora.home.arpa/api`) |
 | `API_KEY` | *required* | Direct agent key; prefer `API_KEY_FILE` in production |
 | `API_KEY_FILE` | empty | Root-readable secret file, re-read for every request to support rotation |
 | `ALLOW_INSECURE_HTTP` | `false` | Explicitly permit plaintext HTTP to a trusted private LAN |
@@ -461,7 +462,7 @@ backward compatible:
 See [docs/PROTOCOL.md](docs/PROTOCOL.md) and
 [docs/CURRENT-AGENT-ARCHITECTURE.md](docs/CURRENT-AGENT-ARCHITECTURE.md) for the
 full protocol and architecture reference. The cross-repository wire contract is
-shared with Nexora Core in the workspace at `docs/CORE-AGENT-PROTOCOL.md`.
+shared with Nexora Lab in the workspace at `docs/CORE-AGENT-PROTOCOL.md`.
 
 ---
 
@@ -561,7 +562,7 @@ Built with care by **[John Vex Coder](https://github.com/johnvexcoder)** ✨
 [![GitHub](https://img.shields.io/static/v1?style=for-the-badge&label=GitHub&message=@johnvexcoder&color=181717&logo=github&logoColor=white)](https://github.com/johnvexcoder)
 [![Ko-Fi](https://img.shields.io/static/v1?style=for-the-badge&label=Support%20me&message=Ko-Fi&color=FF5E5B&logo=kofi&logoColor=white)](https://ko-fi.com/johnvexcoder)
 
-**Part of the [Nexora](https://github.com/johnvexcoder/Nexora) ecosystem** — the self-hosted infrastructure dashboard the agent feeds.
+**Part of the [Nexora Lab](https://github.com/johnvexcoder/nexora-lab) ecosystem** — the self-hosted infrastructure dashboard the agent feeds.
 
 ---
 

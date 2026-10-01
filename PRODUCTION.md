@@ -1,15 +1,15 @@
 # Local Production Deployment
 
-The agent is outbound-only and is intended to run on a trusted Nexora host. HTTPS is recommended; private-LAN HTTP requires explicit acknowledgement.
+The agent is outbound-only and is intended to run on a trusted Nexora Lab host. HTTPS is recommended; private-LAN HTTP requires explicit acknowledgement.
 
 ## Native systemd installation
 
-Create a root-readable key file so the secret does not appear in shell history or the process list:
+Save the one-time key to a protected source file using a trusted secret manager or password manager. Copy it to a root-readable file without putting the key in shell history or command arguments:
 
 ```bash
 sudo install -d -m 700 /root/nexora-agent-install
-sudo sh -c 'umask 077; printf "%s\n" "hl_REPLACE_ME" > /root/nexora-agent-install/key'
-sudo ./install.sh --dashboard-url https://homelab.home.arpa/api \
+sudo install -m 600 /secure/path/agent-api-key /root/nexora-agent-install/key
+sudo ./install.sh --dashboard-url https://nexora.home.arpa/api \
   --api-key-file /root/nexora-agent-install/key
 ```
 
@@ -28,10 +28,8 @@ The installer copies the key to `/etc/homelab-agent/agent-api-key` with mode 060
 ## Docker installation
 
 ```bash
-mkdir -p secrets
-chmod 700 secrets
-printf '%s\n' 'hl_REPLACE_ME' > secrets/agent-api-key
-chmod 600 secrets/agent-api-key
+install -d -m 700 secrets
+install -m 600 /secure/path/agent-api-key secrets/agent-api-key
 cp .env.example .env
 docker compose config
 docker compose up -d --build
