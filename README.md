@@ -560,10 +560,9 @@ backward compatible:
   same `--dashboard-url` and `--api-key-file`. The service comes up with the same
   identity and resumes reporting.
 
-See [docs/PROTOCOL.md](docs/PROTOCOL.md) and
-[docs/CURRENT-AGENT-ARCHITECTURE.md](docs/CURRENT-AGENT-ARCHITECTURE.md) for the
-full protocol and architecture reference. The cross-repository wire contract is
-shared with Nexora Lab in the workspace at `docs/CORE-AGENT-PROTOCOL.md`.
+See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the full protocol reference. The
+cross-repository wire contract is shared with Nexora Lab in the workspace at
+`docs/CORE-AGENT-PROTOCOL.md`.
 
 ---
 

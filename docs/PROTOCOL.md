@@ -187,6 +187,3 @@ versioned target contract:
 
 The `AgentReport.protocolVersion?: number` field stays reserved (never emitted);
 in v1 the version lives in the transport envelope, not inside `payload`.
-
-See `docs/CURRENT-AGENT-ARCHITECTURE.md` §5, §9, §12 for the audit notes that
-motivate this contract.
