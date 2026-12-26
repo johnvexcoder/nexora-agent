@@ -99,6 +99,16 @@ func parseCert(p []byte, what string) (*x509.Certificate, error) {
 	return x509.ParseCertificate(block.Bytes)
 }
 
+// CheckOrigin accepts only an https://host[:port] origin: the mTLS
+// endpoint must be TLS (with the pinned CA), whoever advertised it.
+func CheckOrigin(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return errors.New("must be an https://host:port origin without a path")
+	}
+	return nil
+}
+
 // New assembles and checks a bundle: the certificate must be a client
 // certificate issued by the CA for exactly this key.
 func New(key *ecdsa.PrivateKey, certPEM, caPEM []byte, meta Meta) (*Bundle, error) {
@@ -132,6 +142,11 @@ func New(key *ecdsa.PrivateKey, certPEM, caPEM []byte, meta Meta) (*Bundle, erro
 		return nil, errors.New("the CA certificate does not match the pinned fingerprint")
 	}
 	meta.CAFingerprint = Fingerprint(ca)
+	if meta.MTLSURL != "" {
+		if err := CheckOrigin(meta.MTLSURL); err != nil {
+			return nil, fmt.Errorf("the advertised mTLS URL: %w", err)
+		}
+	}
 	if meta.ServerName == "" {
 		meta.ServerName = "nexora-core"
 	}
@@ -182,7 +197,11 @@ func Load(dir string) (*Bundle, error) {
 // Save writes the bundle to dir. The key is written last-but-one and the
 // certificate last, so a crash mid-way leaves a mismatched pair that Load
 // rejects rather than a silently wrong one.
-func (b *Bundle) Save(dir string) error {
+func (b *Bundle) Save(dir string) error { return b.SaveAs(dir, nil) }
+
+// SaveAs is Save with the files owned by owner (enroll runs as root and
+// hands the files to the service user).
+func (b *Bundle) SaveAs(dir string, owner *atomicfile.Owner) error {
 	der, err := x509.MarshalPKCS8PrivateKey(b.Key)
 	if err != nil {
 		return err
@@ -200,14 +219,14 @@ func (b *Bundle) Save(dir string) error {
 		{KeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})},
 		{CertFile, b.CertPEM},
 	} {
-		if err := atomicfile.Write(filepath.Join(dir, f.name), f.data); err != nil {
+		if err := atomicfile.WriteFile(filepath.Join(dir, f.name), f.data, 0o600, owner); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Files lists the bundle's paths in dir (for ownership fixes after enroll).
+// Files lists the bundle's paths in dir.
 func Files(dir string) []string {
 	return []string{filepath.Join(dir, KeyFile), filepath.Join(dir, CertFile), filepath.Join(dir, CAFile), filepath.Join(dir, MetaFile)}
 }

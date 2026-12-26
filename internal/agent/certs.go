@@ -38,7 +38,9 @@ func (a *Agent) ApplyMTLS() {
 	if err != nil {
 		return
 	}
-	a.client.EnableMTLS(base, cfg)
+	if err := a.client.EnableMTLS(base, cfg); err != nil {
+		a.log.Warn("Not using mTLS: "+err.Error(), "module", "mtls")
+	}
 }
 
 func (a *Agent) requestRenewal(reason string) {

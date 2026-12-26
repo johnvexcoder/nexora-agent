@@ -112,7 +112,10 @@ func New(baseURL, agentVersion string, version int, key KeyFunc, log *slog.Logge
 // EnableMTLS makes the mTLS listener at baseURL (…/api) the preferred
 // endpoint. cfg must present the client certificate (pki.Holder.TLSConfig).
 // Calling it again replaces the endpoint.
-func (c *Client) EnableMTLS(baseURL string, cfg *tls.Config) {
+func (c *Client) EnableMTLS(baseURL string, cfg *tls.Config) error {
+	if !strings.HasPrefix(baseURL, "https://") {
+		return errors.New("the mTLS endpoint must be an https:// URL")
+	}
 	dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
 	ep := &mtlsEndpoint{
 		baseURL: strings.TrimRight(baseURL, "/"),
@@ -139,6 +142,7 @@ func (c *Client) EnableMTLS(baseURL string, cfg *tls.Config) {
 	if old != nil {
 		old.http.CloseIdleConnections()
 	}
+	return nil
 }
 
 // MTLSEnabled reports whether an mTLS endpoint is configured.

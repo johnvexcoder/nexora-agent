@@ -64,7 +64,12 @@ func newRig(t *testing.T) *mtlsRig {
 	r.client = New(r.keySrv.URL+"/api", "test", protocol.V1, func() (string, error) { return "hl_k", nil }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	r.client.now = func() time.Time { return r.clock }
 	// Dial the listener by IP: the certificate is verified as "nexora-core".
-	r.client.EnableMTLS(r.mtls.URL+"/api", cfg)
+	if err := r.client.EnableMTLS(r.mtls.URL+"/api", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if r.client.EnableMTLS("http://127.0.0.1:1/api", cfg) == nil {
+		t.Fatal("a plain-HTTP mTLS endpoint was accepted")
+	}
 	return r
 }
 

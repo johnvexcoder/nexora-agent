@@ -240,22 +240,30 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 
+	// Ownership and modes are set on each file before it is renamed into
+	// place (never by path afterwards): the state directory belongs to the
+	// service user, who could otherwise swap a file for a link and have root
+	// hand over its target.
 	uid, gid, own := serviceIDs()
-	if err := atomicfile.Write(keyFile, []byte(res.APIKey+"\n")); err != nil {
+	keyMode, keyOwner, stateOwner := os.FileMode(0o600), (*atomicfile.Owner)(nil), (*atomicfile.Owner)(nil)
+	if own {
+		keyMode, keyOwner, stateOwner = 0o640, &atomicfile.Owner{UID: 0, GID: gid}, &atomicfile.Owner{UID: uid, GID: gid}
+	}
+	if err := atomicfile.WriteFile(keyFile, []byte(res.APIKey+"\n"), keyMode, keyOwner); err != nil {
 		return fail(fmt.Errorf("writing the API key to %s: %w", keyFile, err))
 	}
-	if own {
-		_ = os.Chown(keyFile, 0, gid)
-		_ = os.Chmod(keyFile, 0o640)
-	}
-	if err := res.Bundle.Save(stateDir); err != nil {
+	if err := res.Bundle.SaveAs(stateDir, stateOwner); err != nil {
 		return fail(fmt.Errorf("saving the certificate in %s: %w", stateDir, err))
 	}
 	if own {
-		for _, p := range append(pki.Files(stateDir), filepath.Join(stateDir, "node-id.json")) {
-			_ = os.Chown(p, uid, gid)
+		// identity.Resolve above may have written the node id as root.
+		if err := identity.PersistAs(stateDir, id, stateOwner); err != nil {
+			return fail(fmt.Errorf("saving the node identity in %s: %w", stateDir, err))
 		}
-		_ = os.Chown(stateDir, uid, gid)
+		// A directory can't be hardlinked, and Lchown never follows a symlink.
+		if st, err := os.Lstat(stateDir); err == nil && st.IsDir() {
+			_ = os.Lchown(stateDir, uid, gid)
+		}
 	}
 	env.set("DASHBOARD_URL", dashboardURL)
 	env.set("API_KEY_FILE", keyFile)
@@ -266,7 +274,7 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(fmt.Errorf("updating %s: %w", *configPath, err))
 	}
 	if own && !env.exists {
-		_ = os.Chown(*configPath, 0, gid)
+		_ = os.Lchown(*configPath, 0, gid)
 	}
 
 	b := res.Bundle

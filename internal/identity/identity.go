@@ -94,12 +94,15 @@ func ShouldAdoptCore(id Identity, echoed string) bool {
 }
 
 // Persist writes the identity atomically with mode 0600.
-func Persist(stateDir string, id Identity) error {
+func Persist(stateDir string, id Identity) error { return PersistAs(stateDir, id, nil) }
+
+// PersistAs is Persist with the file owned by owner.
+func PersistAs(stateDir string, id Identity, owner *atomicfile.Owner) error {
 	b, err := json.Marshal(id)
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(filepath.Join(stateDir, FileName), b)
+	return atomicfile.WriteFile(filepath.Join(stateDir, FileName), b, 0o600, owner)
 }
 
 // Load reads a persisted identity. It returns (nil, nil) when none exists.

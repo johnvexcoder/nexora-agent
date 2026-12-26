@@ -65,6 +65,22 @@ func TestNewRejectsMismatches(t *testing.T) {
 	}
 }
 
+func TestNewRejectsNonTLSAdvertisedURL(t *testing.T) {
+	ca := pkitest.NewCA(t)
+	key, _, _ := pki.GenerateKey()
+	cert := ca.IssueClient(t, &key.PublicKey, "agent-1", time.Hour)
+	for _, bad := range []string{"http://core.lan:4443", "https://core.lan:4443/api", "https://user@core.lan", "ws://core.lan", "https://core.lan?x=1", "core.lan:4443"} {
+		if _, err := pki.New(key, cert, ca.PEM, pki.Meta{MTLSURL: bad}); err == nil {
+			t.Errorf("advertised mTLS URL %q accepted", bad)
+		}
+	}
+	for _, good := range []string{"https://core.lan:4443", "https://[fd00::1]:4443/"} {
+		if _, err := pki.New(key, cert, ca.PEM, pki.Meta{MTLSURL: good}); err != nil {
+			t.Errorf("advertised mTLS URL %q refused: %v", good, err)
+		}
+	}
+}
+
 func TestFingerprintFormatMatchesNode(t *testing.T) {
 	ca := pkitest.NewCA(t)
 	fp := pki.Fingerprint(ca.Cert)
