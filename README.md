@@ -271,17 +271,22 @@ migration is reversible.
 
 ### Install
 
+Create an enrollment token in the dashboard (Settings → Agents → Enroll a
+host). The dashboard shows this command with the token filled in:
+
 ```bash
 curl -fsSL https://github.com/johnvexcoder/nexora-agent/releases/latest/download/get.sh \
-  | sudo NEXORA_API_KEY=hl_xxx sh -s -- --dashboard-url https://core.lan/api
+  | sudo NEXORA_ENROLL_TOKEN=nxe_xxx sh -s -- --dashboard-url https://core.lan/api
 ```
+
+With an API key instead of a token, pass `NEXORA_API_KEY=hl_xxx`.
 
 The installer picks the package for your distro and CPU, checks it against the
 release `SHA256SUMS` and, if `cosign` is installed, checks the signature on
-`SHA256SUMS`. It then installs the package, writes the config and key file,
-and starts the service. Options: `--version`, `--api-key-file`,
-`--allow-insecure-http`, `--privileged`, `--docker`, `--no-start`,
-`--tarball`, `--allow-unsigned`.
+`SHA256SUMS`. It then installs the package, enrolls the host (or writes the
+key file), and starts the service. Options: `--version`, `--token-file`,
+`--api-key-file`, `--allow-insecure-http`, `--privileged`, `--docker`,
+`--no-start`, `--tarball`, `--allow-unsigned`.
 
 Packages: `.deb` (Debian, Ubuntu, Proxmox VE, Raspberry Pi OS), `.rpm`
 (Fedora, RHEL, Rocky, Alma, openSUSE), `.apk` with OpenRC (Alpine) and
@@ -306,13 +311,57 @@ they share a key and node identity.
 
 ### Commands and new settings
 
-`nexora-agent run` (default), `diagnose` (never prints the key),
-`healthcheck` and `version`. There is one new variable:
-`PUBLIC_IP_CHECK=false` turns off the public IP lookup.
+`nexora-agent run` (default), `enroll`, `diagnose` (never prints the key),
+`healthcheck` and `version`. New variables: `PUBLIC_IP_CHECK=false` turns off
+the public IP lookup; `MTLS`, `MTLS_URL` and `STREAM` are described below.
+
+### Enrollment, mutual TLS and the live connection
+
+`nexora-agent enroll` joins a host with a one-time token:
+
+```bash
+echo 'nxe_xxx' | sudo nexora-agent enroll --url https://core.lan/api --token-file -
+sudo systemctl restart nexora-agent
+```
+
+The agent generates an ECDSA P-384 key pair. It sends the Core only the
+public key and an HMAC made with the token, never the token itself. The Core
+answers with a client certificate, its CA and an API key sealed with the
+token, plus a proof the agent checks before trusting any of it. `enroll`
+writes the key file and `agent.env`, and saves the key, certificate and the
+pinned CA in the state directory (mode 0600, owned by `nexora-agent`). It
+refuses to overwrite an existing enrollment unless you pass `--force`. Other
+flags: `--config`, `--host-id`, `--host-name`, `--allow-insecure-http`;
+`--token` and `NEXORA_ENROLL_TOKEN` also work.
+
+Then the agent:
+
+- **Uses mTLS first.** It connects to the Core's agent listener (the
+  dashboard host on port 4443, or `MTLS_URL`), verifies the Core against the
+  pinned CA, and authenticates with its certificate. The API key is not sent
+  on that connection. If the listener can't be reached or refuses the
+  certificate, the agent falls back to the API key on the dashboard URL and
+  retries mTLS after a cooldown (1 minute, doubling to 15).
+- **Keeps a live connection.** Reports and events go over a WebSocket when it
+  is up and over HTTP otherwise. The Core uses it to ask for an immediate
+  report or a new certificate. It only accepts those two commands.
+- **Renews its certificate** 30 days before it expires (90-day certificates),
+  or as soon as the dashboard asks for a rotation. Each renewal uses a new key
+  pair. The Core renews a valid certificate only over mTLS, so a leaked API
+  key can't be turned into one. If the listener is unreachable, the agent
+  keeps reporting with its key and replaces the certificate once it expires.
+- **Gets a certificate by itself** when it was set up with only an API key, so
+  existing hosts move to mTLS after an upgrade. A Core too old to issue
+  certificates is asked again once a day.
+
+`MTLS=off` keeps the agent on its API key and `STREAM=off` on HTTP polling.
+`nexora-agent diagnose` shows the certificate, whether the listener accepts
+it, and the stream setting.
 
 ### Security
 
-The agent only makes outbound connections and never follows redirects. It
+The agent only makes outbound connections and never follows redirects. Its
+mTLS connections trust only the CA pinned at enrollment. It
 runs as the unprivileged `nexora-agent` user in a hardened systemd unit
 (`systemd-analyze security`: 1.7). SMART and some sensors need root: opt in
 per host with `get.sh --privileged` or the drop-in in

@@ -35,6 +35,14 @@ type Config struct {
 	HostRoot           string
 	StateDir           string
 	ProtocolVersion    int
+	// MTLS is "auto" (use the client certificate in STATE_DIR, and obtain
+	// one from the Core if the agent has none) or "off".
+	MTLS string
+	// MTLSURL overrides where the Core's mTLS listener is dialled
+	// (https://host:port); empty means what the Core advertised.
+	MTLSURL string
+	// Stream is "auto" (keep the stream channel open) or "off" (HTTP only).
+	Stream string
 }
 
 // Defaults match src/core/config.ts.
@@ -65,37 +73,14 @@ func Load(getenv Getenv, warn func(string)) (*Config, error) {
 		warn = func(string) {}
 	}
 	c := &Config{}
-
-	raw := strings.TrimSpace(getenv("DASHBOARD_URL"))
-	if raw == "" {
-		return nil, errors.New("DASHBOARD_URL is required")
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return nil, errors.New("DASHBOARD_URL must be a valid http:// or https:// URL")
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, errors.New("DASHBOARD_URL must use http:// or https://")
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "?") || strings.Contains(raw, "#") {
-		return nil, errors.New("DASHBOARD_URL must not contain credentials, query parameters, or fragments")
-	}
-	if strings.TrimRight(u.Path, "/") != "/api" {
-		return nil, errors.New("DASHBOARD_URL must end in /api")
-	}
+	var err error
 
 	if c.AllowInsecureHTTP, err = boolVar(getenv, "ALLOW_INSECURE_HTTP", false); err != nil {
 		return nil, err
 	}
-	host := u.Hostname()
-	loopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
-	if u.Scheme == "http" && !loopback {
-		if !c.AllowInsecureHTTP {
-			return nil, errors.New("refusing to send the agent key over HTTP: use HTTPS or explicitly set ALLOW_INSECURE_HTTP=true for a trusted LAN")
-		}
-		warn("ALLOW_INSECURE_HTTP=true: agent credentials are not encrypted in transit")
+	if c.DashboardURL, err = ValidateDashboardURL(getenv("DASHBOARD_URL"), c.AllowInsecureHTTP, warn); err != nil {
+		return nil, err
 	}
-	c.DashboardURL = strings.TrimRight(raw, "/")
 
 	c.APIKeyFile = getenv("API_KEY_FILE")
 	if c.APIKeyFile != "" {
@@ -141,6 +126,20 @@ func Load(getenv Getenv, warn func(string)) (*Config, error) {
 		return nil, err
 	}
 
+	if c.MTLS, err = choice(getenv, "MTLS", "auto", "auto", "off"); err != nil {
+		return nil, err
+	}
+	if c.Stream, err = choice(getenv, "STREAM", "auto", "auto", "off"); err != nil {
+		return nil, err
+	}
+	if raw := strings.TrimSpace(getenv("MTLS_URL")); raw != "" {
+		mu, err := url.Parse(raw)
+		if err != nil || mu.Scheme != "https" || mu.Host == "" || (mu.Path != "" && mu.Path != "/") || mu.RawQuery != "" || mu.Fragment != "" || mu.User != nil {
+			return nil, errors.New("MTLS_URL must be an https://host:port origin without a path")
+		}
+		c.MTLSURL = strings.TrimRight(raw, "/")
+	}
+
 	c.ProtocolVersion = protocol.Default
 	if pv := getenv("PROTOCOL_VERSION"); pv != "" {
 		v, err := strconv.Atoi(pv)
@@ -153,6 +152,40 @@ func Load(getenv Getenv, warn func(string)) (*Config, error) {
 		c.ProtocolVersion = v
 	}
 	return c, nil
+}
+
+// ValidateDashboardURL checks a Core API URL and returns it without a
+// trailing slash. Plain HTTP is refused for non-loopback hosts unless
+// allowInsecure is set.
+func ValidateDashboardURL(raw string, allowInsecure bool, warn func(string)) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errors.New("DASHBOARD_URL is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", errors.New("DASHBOARD_URL must be a valid http:// or https:// URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", errors.New("DASHBOARD_URL must use http:// or https://")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "?") || strings.Contains(raw, "#") {
+		return "", errors.New("DASHBOARD_URL must not contain credentials, query parameters, or fragments")
+	}
+	if strings.TrimRight(u.Path, "/") != "/api" {
+		return "", errors.New("DASHBOARD_URL must end in /api")
+	}
+	host := u.Hostname()
+	loopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if u.Scheme == "http" && !loopback {
+		if !allowInsecure {
+			return "", errors.New("refusing to send the agent key over HTTP: use HTTPS or explicitly set ALLOW_INSECURE_HTTP=true for a trusted LAN")
+		}
+		if warn != nil {
+			warn("ALLOW_INSECURE_HTTP=true: agent credentials are not encrypted in transit")
+		}
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 // CurrentKey returns the API key, re-reading API_KEY_FILE so a rotated key is
@@ -241,6 +274,19 @@ func boolVar(getenv Getenv, key string, fallback bool) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("%s must be true or false", key)
+}
+
+func choice(getenv Getenv, key, fallback string, allowed ...string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(getenv(key)))
+	if raw == "" {
+		return fallback, nil
+	}
+	for _, a := range allowed {
+		if raw == a {
+			return raw, nil
+		}
+	}
+	return "", fmt.Errorf("%s must be one of %s", key, strings.Join(allowed, ", "))
 }
 
 func orDefault(v, d string) string {

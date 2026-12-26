@@ -2,11 +2,13 @@
 # Nexora Agent installer.
 #
 #   curl -fsSL https://github.com/johnvexcoder/nexora-agent/releases/latest/download/get.sh \
-#     | sudo NEXORA_API_KEY=hl_xxx sh -s -- --dashboard-url https://core.lan/api
+#     | sudo NEXORA_ENROLL_TOKEN=nxe_xxx sh -s -- --dashboard-url https://core.lan/api
 #
 # Options:
 #   --dashboard-url URL     Core API URL ending in /api (required unless already configured)
-#   --api-key-file FILE     file holding the agent key (or set NEXORA_API_KEY)
+#   --token-file FILE       enroll with a one-time token from Settings → Agents (or set
+#                           NEXORA_ENROLL_TOKEN): the agent gets a client certificate
+#   --api-key-file FILE     instead of a token, use an existing agent key (or NEXORA_API_KEY)
 #   --version X.Y.Z         release to install (default: latest)
 #   --allow-insecure-http   allow plain HTTP to a non-loopback Core (trusted LAN only)
 #   --privileged            run as root so SMART and every sensor are readable
@@ -27,6 +29,7 @@ BASE_URL=${NEXORA_AGENT_BASE_URL:-}
 VERSION=latest
 DASHBOARD_URL=
 KEY_FILE_IN=
+TOKEN_FILE_IN=
 INSECURE=false
 PRIVILEGED=false
 DOCKER=false
@@ -41,6 +44,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--dashboard-url) [ $# -ge 2 ] || die "missing value for $1"; DASHBOARD_URL=$2; shift 2 ;;
 		--api-key-file) [ $# -ge 2 ] || die "missing value for $1"; KEY_FILE_IN=$2; shift 2 ;;
+		--token-file) [ $# -ge 2 ] || die "missing value for $1"; TOKEN_FILE_IN=$2; shift 2 ;;
 		--version) [ $# -ge 2 ] || die "missing value for $1"; VERSION=${2#v}; shift 2 ;;
 		--allow-insecure-http) INSECURE=true; shift ;;
 		--privileged) PRIVILEGED=true; shift ;;
@@ -48,7 +52,7 @@ while [ $# -gt 0 ]; do
 		--no-start) START=false; shift ;;
 		--tarball) FORCE_TARBALL=true; shift ;;
 		--allow-unsigned) ALLOW_UNSIGNED=true; shift ;;
-		-h|--help) sed -n '2,20p' "$0" 2>/dev/null || true; exit 0 ;;
+		-h|--help) sed -n '2,23p' "$0" 2>/dev/null || true; exit 0 ;;
 		*) die "unknown option: $1" ;;
 	esac
 done
@@ -75,6 +79,18 @@ if [ -n "$KEY" ]; then
 	# No regex here: musl/BusyBox cap repeat counts at 255.
 	case "$KEY" in *[!A-Za-z0-9_-]*) die "the agent key has invalid characters" ;; esac
 	[ "${#KEY}" -le 512 ] || die "the agent key is too long"
+fi
+
+TOKEN=${NEXORA_ENROLL_TOKEN:-}
+if [ -n "$TOKEN_FILE_IN" ]; then
+	[ -s "$TOKEN_FILE_IN" ] || die "token file $TOKEN_FILE_IN is missing or empty"
+	TOKEN=$(tr -d ' \t\r\n' < "$TOKEN_FILE_IN")
+fi
+if [ -n "$TOKEN" ]; then
+	[ -z "$KEY" ] || die "use either an enrollment token or an API key, not both"
+	case "$TOKEN" in nxe_*) ;; *) die "the enrollment token must start with nxe_" ;; esac
+	case "$TOKEN" in *[!A-Za-z0-9_.-]*) die "the enrollment token has invalid characters" ;; esac
+	[ "${#TOKEN}" -le 80 ] || die "the enrollment token is too long"
 fi
 
 fetch() { # fetch URL DEST
@@ -230,6 +246,15 @@ if [ -n "$KEY" ]; then
 	chown root:"$GROUP" "$KEYFILE"
 	chmod 0640 "$KEYFILE"
 	set_key API_KEY_FILE "$KEYFILE"
+fi
+
+if [ -n "$TOKEN" ]; then
+	BIN=$(command -v nexora-agent 2>/dev/null || echo /usr/local/bin/nexora-agent)
+	( umask 077; printf '%s\n' "$TOKEN" > "$TMP/enroll-token" )
+	set -- --token-file "$TMP/enroll-token" --config "$ENV"
+	[ "$INSECURE" = true ] && set -- "$@" --allow-insecure-http
+	"$BIN" enroll "$@" || die "enrollment failed (see above); nothing was started"
+	rm -f "$TMP/enroll-token"
 fi
 
 # Configure whichever service definition the package installed; systemd

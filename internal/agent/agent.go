@@ -25,9 +25,11 @@ import (
 	"github.com/johnvexcoder/nexora-agent/internal/config"
 	"github.com/johnvexcoder/nexora-agent/internal/health"
 	"github.com/johnvexcoder/nexora-agent/internal/identity"
+	"github.com/johnvexcoder/nexora-agent/internal/pki"
 	"github.com/johnvexcoder/nexora-agent/internal/plugin"
 	"github.com/johnvexcoder/nexora-agent/internal/protocol"
 	"github.com/johnvexcoder/nexora-agent/internal/queue"
+	"github.com/johnvexcoder/nexora-agent/internal/stream"
 	"github.com/johnvexcoder/nexora-agent/internal/transport"
 )
 
@@ -82,6 +84,16 @@ type Agent struct {
 
 	// Uptime refreshes hostInfo.uptimeSeconds on every report. Optional.
 	Uptime func() int64
+	// Certs is the mTLS identity; nil when MTLS=off.
+	Certs *pki.Holder
+	// Stream is the persistent channel; nil when STREAM=off.
+	Stream *stream.Client
+
+	renewReq       chan string
+	bootstrapAfter time.Time
+	// renewRefusedNoted keeps a renewal the Core refuses over the API key
+	// (it wants mTLS) to one log line until it succeeds.
+	renewRefusedNoted bool
 
 	mu              sync.Mutex
 	host            protocol.HostInfo
@@ -104,7 +116,7 @@ type Agent struct {
 func New(cfg *config.Config, reg *plugin.Registry, client *transport.Client, id identity.Identity, host protocol.HostInfo, version string, log *slog.Logger) *Agent {
 	return &Agent{
 		cfg: cfg, reg: reg, client: client, id: id, host: host, version: version, log: log,
-		now: time.Now, jitter: rand.Float64,
+		now: time.Now, jitter: rand.Float64, renewReq: make(chan string, 1),
 	}
 }
 
@@ -134,6 +146,15 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.log.Info("Agent running", "module", "agent", "protocol", a.client.Version(), "poll", a.cfg.PollInterval.String(), "events", a.cfg.EventCheckInterval.String())
 
 	var wg sync.WaitGroup
+	if a.Stream != nil {
+		wg.Add(2)
+		go func() { defer wg.Done(); a.Stream.Run(ctx) }()
+		go func() { defer wg.Done(); a.commandLoop(ctx, a.Stream) }()
+	}
+	if a.Certs != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.certLoop(ctx) }()
+	}
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -216,8 +237,11 @@ func (a *Agent) pollCycle(ctx context.Context) {
 		ReportedAt:        now,
 		AgentVersion:      a.version,
 	}
-	res := a.client.Send(ctx, host, "/agent/report", report, now)
+	res := a.deliver(ctx, "report", host, "/agent/report", report, now)
 	if res.OK {
+		if transport.WantsRotation(res.Body) {
+			a.requestRenewal("certificate rotation requested from the Core")
+		}
 		a.mu.Lock()
 		a.reportFailures = 0
 		a.nextReportAt = a.now().Add(a.cfg.PollInterval)
@@ -238,6 +262,25 @@ func (a *Agent) pollCycle(ctx context.Context) {
 	a.logAuth(res)
 	a.log.Error("Report failed "+res.Describe(), "module", "api")
 	a.scheduleReportRetry()
+}
+
+// deliver sends a report or events batch over the stream when it is up,
+// else over HTTP. A stream acknowledgement is final (a 400 there would be a
+// 400 over HTTP too); only a stream failure falls back to HTTP.
+func (a *Agent) deliver(ctx context.Context, typ string, host protocol.HostInfo, path string, payload any, ts int64) transport.Result {
+	if a.Stream != nil {
+		if up, _ := a.Stream.Connected(); up {
+			ack, err := a.Stream.Send(ctx, typ, payload)
+			if err == nil {
+				return transport.Result{OK: ack.OK(), Status: ack.Status, Body: ack.Body, Version: a.client.Version()}
+			}
+			if ctx.Err() != nil {
+				return transport.Result{Err: ctx.Err()}
+			}
+			a.log.Debug("stream send failed ("+err.Error()+"); using HTTP", "module", "stream")
+		}
+	}
+	return a.client.Send(ctx, host, path, payload, ts)
 }
 
 func (a *Agent) logAuth(res transport.Result) {
@@ -370,7 +413,7 @@ func (a *Agent) eventCycle(ctx context.Context) {
 	n := min(len(a.pending), a.cfg.MaxEventsPerReport, MaxEventBatch)
 	batch := append([]protocol.Event(nil), a.pending[:n]...)
 	host := a.hostInfo()
-	res := a.client.Send(ctx, host, "/agent/events", protocol.EventBatch{HostID: host.HostID, Events: batch}, a.now().UnixMilli())
+	res := a.deliver(ctx, "events", host, "/agent/events", protocol.EventBatch{HostID: host.HostID, Events: batch}, a.now().UnixMilli())
 	if res.OK {
 		a.eventFailures = 0
 		a.nextEventsAt = time.Time{}

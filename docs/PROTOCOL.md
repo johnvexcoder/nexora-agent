@@ -143,8 +143,22 @@ unchanged.
 - Key format is validated at load time and again on every `API_KEY_FILE` re-read: `[A-Za-z0-9_-]`, 1–512 chars, no whitespace or control characters (TASK-029). A malformed key fails fast at startup — or, when a rotated file is replaced with an invalid key, fails the next request closed instead of sending a malformed header — and is never transmitted or echoed in errors. The installer already enforced this charset, so all existing installations remain valid; this is validation hardening only, not a wire-format change. A key that does not start with the Core discriminator prefix `hl_` logs a startup warning (the Core rejects such keys).
 - Non-loopback HTTP refused unless `ALLOW_INSECURE_HTTP=true`.
 - URL validation rejects credentials, query strings, fragments, and paths outside `/api`.
-- No secrets in logs. No inbound command execution.
+- No secrets in logs. No inbound command execution: the live connection accepts only `collect` (report now) and `rotate` (renew the certificate).
 - Server response bodies are only ever logged as a sanitized, bounded snippet (control characters stripped, ≤300 chars, TASK-029), so a broken or malicious Core cannot echo the `X-Agent-Key` back into the log, flood it, or inject log lines via CR/LF/ANSI escapes.
+
+## Enrollment, mTLS and the stream (Go agent)
+
+The wire formats are specified in the Core's `PROTOCOL.md`; the agent side is:
+
+| Package | Role |
+|---------|------|
+| `internal/enroll` | `nexora-enroll-v1`: token parsing, HMAC-signed request, proof check, AES-GCM unsealing of the API key |
+| `internal/pki` | P-384 key generation; the key, certificate, pinned CA and `mtls.json` in `STATE_DIR` (0600); chain, key and pin checks on load; hot-swappable TLS 1.3 client config with server name `nexora-core` |
+| `internal/transport` | mTLS first, API key as fallback (on a connection error, 401, 403, 421, 495 or 496), with a cooldown before mTLS is tried again |
+| `internal/ws`, `internal/stream` | RFC 6455 client; the `nexora.agent.v1` stream with reconnect backoff, heartbeats, acknowledgements and commands |
+| `internal/agent/certs.go` | Renewal 30 days before expiry, rotation on request, first certificate for key-only agents (`POST /agent/cert/renew`) |
+
+A stream acknowledgement is final: a report the Core answered with 4xx over the stream is not resent over HTTP. Only a stream failure (no connection, timeout) falls back to HTTP.
 
 ## Versioning plan
 

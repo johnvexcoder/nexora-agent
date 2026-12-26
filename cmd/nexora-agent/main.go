@@ -1,6 +1,7 @@
 // Command nexora-agent is the Nexora host agent.
 //
 //	nexora-agent [run]        start the agent (default)
+//	nexora-agent enroll       enroll this host with a one-time token
 //	nexora-agent diagnose     print a secret-safe connection and capability report
 //	nexora-agent healthcheck  exit 0 when the running agent reported recently
 //	nexora-agent version      print the version
@@ -11,10 +12,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -36,7 +40,9 @@ import (
 	"github.com/johnvexcoder/nexora-agent/internal/hostfs"
 	"github.com/johnvexcoder/nexora-agent/internal/identity"
 	"github.com/johnvexcoder/nexora-agent/internal/logx"
+	"github.com/johnvexcoder/nexora-agent/internal/pki"
 	"github.com/johnvexcoder/nexora-agent/internal/plugin"
+	"github.com/johnvexcoder/nexora-agent/internal/stream"
 	"github.com/johnvexcoder/nexora-agent/internal/transport"
 )
 
@@ -51,6 +57,9 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "enroll" {
+		return runEnroll(args[1:], os.Stdin, stdout, stderr)
+	}
 	cmd := "run"
 	for _, a := range args {
 		switch a {
@@ -90,6 +99,7 @@ const usage = `Usage: nexora-agent [command]
 
 Commands:
   run          start the agent (default)
+  enroll       enroll this host with a one-time token (nexora-agent enroll --help)
   diagnose     print a secret-safe connection, version and capability report
   healthcheck  exit 0 if the running agent delivered a report recently
   version      print the version
@@ -97,7 +107,8 @@ Commands:
 Configuration is read from the environment: DASHBOARD_URL, API_KEY or
 API_KEY_FILE, and optionally HOST_ID, HOST_NAME, STATE_DIR, POLL_INTERVAL,
 EVENT_CHECK_INTERVAL, PROTOCOL_VERSION, ALLOW_INSECURE_HTTP, DOCKER_SOCKET,
-HOST_ROOT, LOG_LEVEL and MAX_EVENTS_PER_REPORT.
+HOST_ROOT, LOG_LEVEL, MAX_EVENTS_PER_REPORT, MTLS (auto|off), MTLS_URL and
+STREAM (auto|off).
 `
 
 func healthcheck(stderr io.Writer) int {
@@ -155,14 +166,37 @@ func start(diagnose bool, stdout, stderr io.Writer) int {
 	)
 	reg.Init(ctx, plugin.Context{HostID: info.HostID, HostName: info.HostName, DockerSocket: cfg.DockerSocket, Log: log})
 
+	var bundle *pki.Bundle
+	if cfg.MTLS != "off" {
+		if bundle, err = pki.Load(cfg.StateDir); err != nil {
+			log.Warn("Ignoring the stored client certificate: "+err.Error(), "module", "mtls")
+			bundle = nil
+		}
+	}
+
 	if diagnose {
-		printDiagnostics(stdout, cfg, id, info.HostID, info.HostName, info.IP, reg)
+		printDiagnostics(ctx, stdout, cfg, id, info.HostID, info.HostName, info.IP, reg, bundle)
 		return 0
 	}
 
 	client := transport.New(cfg.DashboardURL, version, cfg.ProtocolVersion, cfg.CurrentKey, log)
 	a := agent.New(cfg, reg, client, id, info, version, log)
 	a.Uptime = host.UptimeSeconds
+	if cfg.MTLS != "off" {
+		a.Certs = pki.NewHolder(bundle)
+		switch {
+		case bundle == nil:
+		case bundle.Expired(time.Now()):
+			log.Warn("The client certificate expired on "+bundle.Leaf.NotAfter.UTC().Format(time.DateOnly)+"; renewing over the API key", "module", "mtls")
+		default:
+			a.ApplyMTLS()
+		}
+	}
+	if cfg.Stream != "off" {
+		s := stream.New(client.StreamTargets, log)
+		s.OnMTLSFailure = client.MTLSFailed
+		a.Stream = s
+	}
 	if err := a.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error(err.Error(), "module", "main")
 		return 1
@@ -179,7 +213,7 @@ func dashboardSummary(raw string) string {
 }
 
 // printDiagnostics never prints the API key or the key file contents.
-func printDiagnostics(w io.Writer, cfg *config.Config, id identity.Identity, hostID, hostName, ip string, reg *plugin.Registry) {
+func printDiagnostics(ctx context.Context, w io.Writer, cfg *config.Config, id identity.Identity, hostID, hostName, ip string, reg *plugin.Registry, bundle *pki.Bundle) {
 	keySource, keyState := "env", "set"
 	if cfg.APIKeyFile != "" {
 		keySource = "file"
@@ -203,17 +237,85 @@ func printDiagnostics(w io.Writer, cfg *config.Config, id identity.Identity, hos
 		fmt.Sprintf("protocolVersion: %d", cfg.ProtocolVersion),
 		"dashboard: " + dashboardSummary(cfg.DashboardURL),
 		fmt.Sprintf("key source: %s (%s)", keySource, keyState),
-		fmt.Sprintf("nodeId: %s (source=%s)", id.NodeID, id.Source),
-		"hostId: " + hostID,
-		"hostName: " + hn,
-		fmt.Sprintf("plugins enabled: %d/%d %v", len(reg.Enabled()), reg.Count(), reg.Enabled()),
-		"capabilities: " + capList,
-		"stateDir: " + cfg.StateDir,
-		"health: " + health.Summary(cfg.StateDir, time.Now()),
 	}
+	lines = append(lines, mtlsDiagnostics(ctx, cfg, bundle)...)
+	lines = append(lines,
+		"stream: "+cfg.Stream,
+		fmt.Sprintf("nodeId: %s (source=%s)", id.NodeID, id.Source),
+		"hostId: "+hostID,
+		"hostName: "+hn,
+		fmt.Sprintf("plugins enabled: %d/%d %v", len(reg.Enabled()), reg.Count(), reg.Enabled()),
+		"capabilities: "+capList,
+		"stateDir: "+cfg.StateDir,
+		"health: "+health.Summary(cfg.StateDir, time.Now()),
+	)
 	fmt.Fprintln(w, "[diagnose] ----- Nexora Agent Diagnostics -----")
 	for _, l := range lines {
 		fmt.Fprintln(w, "[diagnose] "+l)
 	}
 	fmt.Fprintln(w, "[diagnose] ------------------------------------")
+}
+
+// mtlsDiagnostics describes the client certificate and probes the listener
+// with a real handshake (no request is sent).
+func mtlsDiagnostics(ctx context.Context, cfg *config.Config, b *pki.Bundle) []string {
+	switch {
+	case cfg.MTLS == "off":
+		return []string{"mtls: off (MTLS=off)"}
+	case b == nil:
+		return []string{"mtls: no client certificate yet (API key only; the agent requests one from the Core)"}
+	}
+	state := "valid"
+	if b.Expired(time.Now()) {
+		state = "EXPIRED"
+	} else if b.NeedsRenewal(time.Now()) {
+		state = "renewing soon"
+	}
+	out := []string{
+		fmt.Sprintf("mtls: agent %s, certificate %s until %s", b.Meta.AgentID, state, b.Leaf.NotAfter.UTC().Format(time.DateOnly)),
+		"mtls CA: " + b.Meta.CAFingerprint,
+	}
+	base := pki.MTLSBaseURL(cfg.MTLSURL, cfg.DashboardURL, b.Meta)
+	if base == "" {
+		return append(out, "mtls endpoint: none advertised by the Core")
+	}
+	holder := pki.NewHolder(b)
+	tc, err := holder.TLSConfig()
+	if err != nil {
+		return append(out, "mtls endpoint: "+err.Error())
+	}
+	u, _ := url.Parse(base)
+	pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	// The TLS handshake only proves the certificate chains to the CA; the
+	// Core decides per request whether it still belongs to an agent.
+	hc := &http.Client{
+		Transport:     &http.Transport{TLSClientConfig: tc, Proxy: nil, ForceAttemptHTTP2: false},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	req, _ := http.NewRequestWithContext(pctx, http.MethodGet, base+"/agent/whoami", nil)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return append(out, fmt.Sprintf("mtls endpoint: %s UNREACHABLE (%v); the agent falls back to the API key", u.Host, err))
+	}
+	defer resp.Body.Close()
+	ver := tls.VersionName(resp.TLS.Version)
+	var who struct {
+		AgentID     string `json:"agentId"`
+		RequireMTLS bool   `json:"requireMtls"`
+	}
+	switch {
+	case resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&who) == nil:
+		line := fmt.Sprintf("mtls endpoint: %s reachable, certificate accepted as agent %s (%s)", u.Host, who.AgentID, ver)
+		if who.RequireMTLS {
+			line += "; the Core requires mTLS for this agent"
+		}
+		return append(out, line)
+	case resp.StatusCode == http.StatusNotFound:
+		return append(out, fmt.Sprintf("mtls endpoint: %s reachable (%s); this Core is too old to confirm the certificate", u.Host, ver))
+	case resp.StatusCode == http.StatusUnauthorized:
+		return append(out, fmt.Sprintf("mtls endpoint: %s reachable but REFUSED the certificate (the agent was deleted or the certificate replaced); enroll this host again", u.Host))
+	default:
+		return append(out, fmt.Sprintf("mtls endpoint: %s reachable (%s) but answered HTTP %d", u.Host, ver, resp.StatusCode))
+	}
 }
