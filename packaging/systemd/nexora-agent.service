@@ -1,0 +1,63 @@
+[Unit]
+Description=Nexora Agent
+Documentation=https://github.com/johnvexcoder/nexora-agent
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=nexora-agent
+Group=nexora-agent
+Environment=STATE_DIR=/var/lib/nexora-agent
+EnvironmentFile=/etc/nexora-agent/agent.env
+ExecStart=/usr/bin/nexora-agent run
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+
+# State lives in /var/lib/nexora-agent (0700, owned by the service user).
+StateDirectory=nexora-agent
+StateDirectoryMode=0700
+UMask=0077
+
+# Read-only view of the host. The agent only reads /proc, /sys and /etc and
+# makes outbound connections to the Core.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# Resource ceiling: the agent normally uses well under 30 MB.
+MemoryMax=128M
+TasksMax=64
+
+# SMART data and some sensors need root. To allow it, install the drop-in:
+#   install -D -m644 /usr/share/nexora-agent/privileged.conf \
+#     /etc/systemd/system/nexora-agent.service.d/privileged.conf
+#   systemctl daemon-reload && systemctl restart nexora-agent
+# Docker data needs the socket: add the service user to the docker group or
+# use the docker.conf drop-in from the same folder.
+
+[Install]
+WantedBy=multi-user.target

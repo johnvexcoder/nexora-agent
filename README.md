@@ -27,6 +27,7 @@ Collects host metrics, Docker containers, Proxmox VE node telemetry, hardware se
 - [Events](#events)
 - [Features](#features)
 - [Installation](#installation)
+- [Go Agent v3 (alpha)](#go-agent-v3-alpha)
 - [Setup Guide](#setup-guide)
 - [Configuration](#configuration)
 - [Security](#security)
@@ -195,6 +196,10 @@ The backend combines these with Proxmox events into a unified event timeline.
 
 ## Installation
 
+> **Coming in v3: a single static Go binary.** See
+> [Go Agent v3 (alpha)](#go-agent-v3-alpha). The instructions below are for
+> the Node.js agent (v2).
+
 ### Prerequisites
 
 - Node.js ≥ 24 (the installer handles this automatically)
@@ -246,6 +251,102 @@ sudo journalctl -u homelab-agent -f
 ```
 
 The agent appears in your dashboard within **10–15 seconds** with status **online**.
+
+---
+
+## Go Agent v3 (alpha)
+
+The Go agent in `cmd/` and `internal/` is a drop-in replacement for the
+Node.js agent. It speaks the same protocol (v0 and v1), sends the same data
+and reads the same environment variables, so both can report to one Core and
+migration is reversible.
+
+| | Node.js agent (v2) | Go agent (v3) |
+|---|---|---|
+| Runtime | Node.js 24 + `node_modules` | one static binary, no runtime |
+| Install | clone a tag, `npm ci`, build | `.deb`, `.rpm`, `.apk`, Arch package or tarball |
+| Init systems | systemd | systemd and OpenRC |
+| Config | `/etc/homelab-agent/agent.env` | `/etc/nexora-agent/agent.env` (same variables) |
+| State | `/var/lib/homelab-agent` | `/var/lib/nexora-agent` (same file formats) |
+
+### Install
+
+```bash
+curl -fsSL https://github.com/johnvexcoder/nexora-agent/releases/latest/download/get.sh \
+  | sudo NEXORA_API_KEY=hl_xxx sh -s -- --dashboard-url https://core.lan/api
+```
+
+The installer picks the package for your distro and CPU, checks it against the
+release `SHA256SUMS` and, if `cosign` is installed, checks the signature on
+`SHA256SUMS`. It then installs the package, writes the config and key file,
+and starts the service. Options: `--version`, `--api-key-file`,
+`--allow-insecure-http`, `--privileged`, `--docker`, `--no-start`,
+`--tarball`, `--allow-unsigned`.
+
+Packages: `.deb` (Debian, Ubuntu, Proxmox VE, Raspberry Pi OS), `.rpm`
+(Fedora, RHEL, Rocky, Alma, openSUSE), `.apk` with OpenRC (Alpine) and
+`.pkg.tar.zst` (Arch). There is a `.tar.gz` for everything else. Each comes
+for `amd64`, `arm64`, `armv7`, `armv6`, `386` and `riscv64`. Fresh package
+installs are never started automatically. Upgrades restart a running agent.
+Removing the package keeps config and state; purging deletes them.
+
+### Migrating from the Node.js agent
+
+Installing the package on a host with `/etc/homelab-agent/agent.env` imports
+its Core URL, intervals, key and node identity, so the host stays the same
+node in the Core. Then switch services:
+
+```bash
+sudo systemctl disable --now homelab-agent
+sudo systemctl enable --now nexora-agent
+```
+
+To roll back, reverse the two commands. Don't run both agents on one host:
+they share a key and node identity.
+
+### Commands and new settings
+
+`nexora-agent run` (default), `diagnose` (never prints the key),
+`healthcheck` and `version`. There is one new variable:
+`PUBLIC_IP_CHECK=false` turns off the public IP lookup.
+
+### Security
+
+The agent only makes outbound connections and never follows redirects. It
+runs as the unprivileged `nexora-agent` user in a hardened systemd unit
+(`systemd-analyze security`: 1.7). SMART and some sensors need root: opt in
+per host with `get.sh --privileged` or the drop-in in
+`/usr/share/nexora-agent/`. Docker data needs the `docker` group, which is
+root-equivalent, so it is off unless you pass `--docker`.
+
+### What changed
+
+Field names, units and shapes are unchanged. Values the Node.js agent got
+wrong are now computed correctly:
+
+- Collectors run concurrently, so a slow one no longer delays the others.
+  Event checks don't disturb the CPU window.
+- CPU % treats iowait as idle and doesn't count guest time twice.
+- Network totals don't count a bridge and its port twice.
+- `packetLoss` is now measured.
+- Docker container stats work.
+- Failing SMART drives are reported as failing instead of disappearing.
+- Proxmox node, ZFS and Ceph fields are parsed correctly.
+- Fan, ZFS error, UPS and SMART spare events can fire, and they clear when
+  the problem goes away.
+- Threshold events have a small dead-band, so a value sitting on a threshold
+  doesn't flap.
+
+### Building
+
+```bash
+make test       # go vet + race-enabled tests
+make package    # every package for every architecture, in build/release
+make release    # package + get.sh + SHA256SUMS
+```
+
+Pushing a `v3.*` tag builds, signs (keyless cosign) and drafts a GitHub
+release.
 
 ---
 

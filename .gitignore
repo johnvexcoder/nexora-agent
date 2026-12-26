@@ -3,3 +3,15 @@ dist/
 .env
 *.log
 secrets/
+
+# Go agent
+/build/
+/nexora-agent
+
+# Local docs and AI tooling files: never committed (README.md is the documentation)
+docs/
+.claude/
+CLAUDE.md
+AGENTS.md
+AGENT.md
+CONVERSATION.md

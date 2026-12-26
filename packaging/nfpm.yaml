@@ -1,0 +1,93 @@
+# nfpm config for every native package. The Makefile runs it once per
+# architecture and format with these variables set:
+#   VERSION  package version (semver; prerelease must be alpha/beta/rc for apk)
+#   ARCH     nfpm/Go arch: amd64, arm64, arm7, arm6, 386, riscv64
+#   (the Makefile stages the binary for ARCH at build/stage/nexora-agent)
+name: nexora-agent
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: "1"
+section: admin
+priority: optional
+maintainer: Nexora Lab
+vendor: Nexora Lab
+homepage: https://github.com/johnvexcoder/nexora-agent
+license: GPL-3.0-or-later
+description: |-
+  Nexora host agent.
+  A single static binary that reports CPU, memory, disk, network, sensors,
+  SMART, Docker and Proxmox telemetry to a Nexora Core over outbound HTTPS.
+  It needs no inbound ports and no runtime dependencies.
+
+contents:
+  - src: build/stage/nexora-agent
+    dst: /usr/bin/nexora-agent
+    file_info:
+      mode: 0755
+
+  - src: packaging/config/agent.env
+    dst: /etc/nexora-agent/agent.env
+    type: config|noreplace
+    file_info:
+      mode: 0640
+
+  - src: packaging/systemd/nexora-agent.service
+    dst: /usr/lib/systemd/system/nexora-agent.service
+    packager: deb
+  - src: packaging/systemd/nexora-agent.service
+    dst: /usr/lib/systemd/system/nexora-agent.service
+    packager: rpm
+  - src: packaging/systemd/nexora-agent.service
+    dst: /usr/lib/systemd/system/nexora-agent.service
+    packager: archlinux
+
+  - src: packaging/openrc/nexora-agent
+    dst: /etc/init.d/nexora-agent
+    packager: apk
+    file_info:
+      mode: 0755
+
+  - src: packaging/systemd/privileged.conf
+    dst: /usr/share/nexora-agent/privileged.conf
+  - src: packaging/systemd/docker.conf
+    dst: /usr/share/nexora-agent/docker.conf
+  - src: LICENSE
+    dst: /usr/share/licenses/nexora-agent/LICENSE
+
+scripts:
+  postinstall: packaging/scripts/postinstall.sh
+  preremove: packaging/scripts/preremove.sh
+  postremove: packaging/scripts/postremove.sh
+
+recommends:
+  - smartmontools
+
+overrides:
+  deb:
+    recommends:
+      - smartmontools
+      - iputils-ping
+  rpm:
+    recommends:
+      - smartmontools
+      - iputils
+  apk:
+    depends:
+      - openrc
+    recommends: []
+  archlinux:
+    recommends: []
+    depends: []
+    # nfpm writes Arch optdepends from suggests.
+    suggests:
+      - smartmontools
+
+rpm:
+  group: System Environment/Daemons
+  compression: zstd
+deb:
+  compression: zstd
+archlinux:
+  packager: Nexora Lab

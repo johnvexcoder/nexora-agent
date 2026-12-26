@@ -1,0 +1,39 @@
+#!/sbin/openrc-run
+# Nexora Agent for OpenRC (Alpine, Gentoo, Artix, Devuan with OpenRC).
+
+name="Nexora Agent"
+description="Nexora host agent"
+command="/usr/bin/nexora-agent"
+command_args="run"
+command_user="${NEXORA_AGENT_USER:-nexora-agent}:${NEXORA_AGENT_GROUP:-nexora-agent}"
+supervisor="supervise-daemon"
+respawn_delay=10
+respawn_max=10
+respawn_period=300
+output_logger="logger -t nexora-agent -p daemon.info"
+error_logger="logger -t nexora-agent -p daemon.err"
+umask=077
+
+: "${NEXORA_AGENT_ENV:=/etc/nexora-agent/agent.env}"
+
+depend() {
+	need net
+	after firewall
+	use logger dns
+}
+
+start_pre() {
+	if [ ! -r "$NEXORA_AGENT_ENV" ]; then
+		eerror "$NEXORA_AGENT_ENV is missing; set DASHBOARD_URL and API_KEY_FILE there first"
+		return 1
+	fi
+	checkpath -d -m 0700 -o "$command_user" /var/lib/nexora-agent
+	# Export KEY=value lines from the env file without evaluating them.
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|'#'*) continue ;;
+			*=*) export "${line%%=*}=${line#*=}" ;;
+		esac
+	done < "$NEXORA_AGENT_ENV"
+	export STATE_DIR="${STATE_DIR:-/var/lib/nexora-agent}"
+}

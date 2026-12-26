@@ -24,3 +24,32 @@ jobs:
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
       - run: docker build -t nexora-agent:ci .
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # go.mod's go line is the minimum for source builds; shipped
+          # binaries use the newest supported Go for its security fixes.
+          go-version: stable
+          check-latest: true
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+      - run: make test
+      - run: make cross
+      - name: Static binaries only
+        run: |
+          for f in build/bin/*; do
+            file "$f" | grep -q 'statically linked' || { file "$f"; exit 1; }
+          done
+      - name: Package smoke test (deb)
+        run: |
+          make package ARCHES=amd64 FORMATS=deb
+          sudo dpkg -i build/release/nexora-agent_*_amd64.deb
+          nexora-agent version
+          systemd-analyze verify /usr/lib/systemd/system/nexora-agent.service
+          sudo dpkg -r nexora-agent
+      - name: Shell scripts
+        run: shellcheck -s sh packaging/scripts/*.sh && shellcheck -s sh -e SC2034,SC2154 packaging/openrc/nexora-agent
