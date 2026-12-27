@@ -5,7 +5,7 @@ if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 if [ "$1" = "purge" ]; then
-	rm -rf /var/lib/nexora-agent
-	rm -f /etc/nexora-agent/agent-api-key
+	rm -rf /var/lib/nexora-agent /var/lib/nexora-agent-operator
+	rm -f /etc/nexora-agent/agent-api-key /etc/nexora-agent/operator.json /etc/nexora-agent/operator-key.pem
 fi
 exit 0

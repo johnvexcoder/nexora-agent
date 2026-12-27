@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/johnvexcoder/nexora-agent/internal/atomicfile"
 	"github.com/johnvexcoder/nexora-agent/internal/config"
@@ -181,6 +182,10 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	*hostName = strings.TrimSpace(*hostName)
+	if strings.ContainsFunc(*hostName, func(r rune) bool { return unicode.IsControl(r) || strings.ContainsRune("\"'\\", r) }) {
+		return fail(errors.New("--host-name can't contain quotes, backslashes or control characters"))
+	}
 	env, err := readEnvFile(*configPath)
 	if err != nil {
 		return fail(err)
@@ -267,6 +272,9 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	env.set("DASHBOARD_URL", dashboardURL)
 	env.set("API_KEY_FILE", keyFile)
+	if *hostName != "" {
+		env.set("HOST_NAME", *hostName) // else the first report brings the system's name back
+	}
 	if *insecure {
 		env.set("ALLOW_INSECURE_HTTP", "true")
 	}

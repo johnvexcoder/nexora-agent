@@ -85,11 +85,16 @@ if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload >/dev/null 2>&1 || true
 	# Upgrades restart a running agent; fresh installs are never auto-started.
 	systemctl try-restart nexora-agent.service >/dev/null 2>&1 || true
+	# Jobs it has started (this very update, maybe) carry on.
+	systemctl try-restart nexora-agent-operator.service >/dev/null 2>&1 || true
 	if ! systemctl is-enabled --quiet nexora-agent.service 2>/dev/null; then
 		echo "nexora-agent: set DASHBOARD_URL in $ENV_FILE and the key in $KEY_FILE, then run:"
 		echo "nexora-agent:   systemctl enable --now nexora-agent"
 	fi
 elif command -v rc-service >/dev/null 2>&1; then
+	if rc-service -q nexora-agent-operator status >/dev/null 2>&1; then
+		rc-service nexora-agent-operator restart >/dev/null 2>&1 || true
+	fi
 	if rc-service -q nexora-agent status >/dev/null 2>&1; then
 		rc-service nexora-agent restart >/dev/null 2>&1 || true
 	else

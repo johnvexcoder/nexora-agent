@@ -1,0 +1,32 @@
+[Unit]
+Description=Nexora Agent operator (carries out what this host allows)
+Documentation=https://github.com/johnvexcoder/nexora-agent
+# Enabled by `nexora-agent operator allow`, disabled by `deny all`.
+ConditionPathExists=/etc/nexora-agent/operator.json
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/nexora-agent operator run
+Restart=on-failure
+RestartSec=5
+
+# Root, and deliberately not sandboxed: installing updates or restarting
+# services reaches the whole system. What protects it is that it opens no
+# port, takes requests only if the Core this host was enrolled with signed
+# them, and does nothing that /etc/nexora-agent/operator.json (root only)
+# doesn't allow.
+User=root
+Group=root
+RuntimeDirectory=nexora-agent
+RuntimeDirectoryMode=0750
+StateDirectory=nexora-agent-operator
+StateDirectoryMode=0755
+
+# An update may restart this service; the update itself has to go on.
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

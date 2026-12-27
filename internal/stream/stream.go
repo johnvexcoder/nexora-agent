@@ -61,9 +61,22 @@ func (a Ack) OK() bool { return a.Status >= 200 && a.Status < 300 }
 // Targets returns where to dial, in order (transport.Client.StreamTargets).
 type Targets func() []transport.Target
 
+// Operator passes sealed messages on to the operator, the root process that
+// carries out approved actions (see internal/operator).
+type Operator interface {
+	// Attach is called for every new connection. send puts a message on it;
+	// detached ends when it is gone.
+	Attach(detached context.Context, send func(fields map[string]any) error)
+	// Handle takes a message whose type starts with "op.".
+	Handle(typ, channel string, data []byte)
+}
+
 // Client is the stream connection manager.
 type Client struct {
 	targets Targets
+	// Operator is optional; without it the Core is told that this host
+	// carries out no actions.
+	Operator Operator
 	// OnMTLSFailure is told when the mTLS target can't be dialled.
 	OnMTLSFailure func(reason string)
 	log           *slog.Logger
@@ -233,6 +246,8 @@ type message struct {
 	TS          int64           `json:"ts,omitempty"`
 	Auth        string          `json:"auth,omitempty"`
 	HostID      string          `json:"hostId,omitempty"`
+	Channel     string          `json:"ch,omitempty"`
+	Data        []byte          `json:"data,omitempty"`
 }
 
 func (c *Client) serve(ctx context.Context, conn *ws.Conn, via string) error {
@@ -240,6 +255,8 @@ func (c *Client) serve(ctx context.Context, conn *ws.Conn, via string) error {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close(1001, "agent stopping") })
 	defer stop()
 	defer c.detach(conn)
+	attached, detached := context.WithCancel(ctx)
+	defer detached()
 	if via == transport.ViaKey {
 		done := make(chan struct{})
 		defer func() {
@@ -273,6 +290,15 @@ func (c *Client) serve(ctx context.Context, conn *ws.Conn, via string) error {
 				welcomed = true
 				c.attach(conn, via)
 				c.log.Info(fmt.Sprintf("Stream channel connected (%s)", map[string]string{transport.ViaMTLS: "mTLS", transport.ViaKey: "API key"}[via]), "module", "stream")
+				if c.Operator != nil {
+					c.Operator.Attach(attached, func(fields map[string]any) error {
+						b, err := json.Marshal(fields)
+						if err != nil {
+							return err
+						}
+						return conn.WriteMessage(ws.OpText, b)
+					})
+				}
 			}
 		case "ping":
 			b, _ := json.Marshal(map[string]any{"type": "pong", "ts": m.TS})
@@ -291,6 +317,10 @@ func (c *Client) serve(ctx context.Context, conn *ws.Conn, via string) error {
 			select {
 			case c.cmds <- Command{Type: m.Type}:
 			default:
+			}
+		case "op.open", "op.data", "op.close":
+			if c.Operator != nil && welcomed {
+				c.Operator.Handle(m.Type, m.Channel, m.Data)
 			}
 		}
 	}

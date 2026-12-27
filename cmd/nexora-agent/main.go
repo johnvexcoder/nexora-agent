@@ -2,6 +2,7 @@
 //
 //	nexora-agent [run]        start the agent (default)
 //	nexora-agent enroll       enroll this host with a one-time token
+//	nexora-agent operator     decide what the Core may have done on this host
 //	nexora-agent diagnose     print a secret-safe connection and capability report
 //	nexora-agent healthcheck  exit 0 when the running agent reported recently
 //	nexora-agent version      print the version
@@ -17,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,8 +44,10 @@ import (
 	"github.com/johnvexcoder/nexora-agent/internal/identity"
 	"github.com/johnvexcoder/nexora-agent/internal/logs"
 	"github.com/johnvexcoder/nexora-agent/internal/logx"
+	"github.com/johnvexcoder/nexora-agent/internal/operator"
 	"github.com/johnvexcoder/nexora-agent/internal/pki"
 	"github.com/johnvexcoder/nexora-agent/internal/plugin"
+	"github.com/johnvexcoder/nexora-agent/internal/relay"
 	"github.com/johnvexcoder/nexora-agent/internal/stream"
 	"github.com/johnvexcoder/nexora-agent/internal/transport"
 )
@@ -60,6 +65,9 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "enroll" {
 		return runEnroll(args[1:], os.Stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "operator" {
+		return runOperator(args[1:], stdout, stderr)
 	}
 	cmd := "run"
 	for _, a := range args {
@@ -101,6 +109,7 @@ const usage = `Usage: nexora-agent [command]
 Commands:
   run          start the agent (default)
   enroll       enroll this host with a one-time token (nexora-agent enroll --help)
+  operator     decide what the Core may have done on this host (nexora-agent operator help)
   diagnose     print a secret-safe connection, version and capability report
   healthcheck  exit 0 if the running agent delivered a report recently
   version      print the version
@@ -109,8 +118,8 @@ Configuration is read from the environment: DASHBOARD_URL, API_KEY or
 API_KEY_FILE, and optionally HOST_ID, HOST_NAME, STATE_DIR, POLL_INTERVAL,
 EVENT_CHECK_INTERVAL, PROTOCOL_VERSION, ALLOW_INSECURE_HTTP, DOCKER_SOCKET,
 HOST_ROOT, LOG_LEVEL, MAX_EVENTS_PER_REPORT, MTLS (auto|off), MTLS_URL,
-STREAM (auto|off), LOG_SHIPPING (off|on|journal|containers), LOG_EXCLUDE and
-LOG_RATE_LIMIT.
+STREAM (auto|off), LOG_SHIPPING (off|on|journal|containers), LOG_EXCLUDE,
+LOG_RATE_LIMIT and OPERATOR (auto|off).
 `
 
 func healthcheck(stderr io.Writer) int {
@@ -197,6 +206,10 @@ func start(diagnose bool, stdout, stderr io.Writer) int {
 	if cfg.Stream != "off" {
 		s := stream.New(client.StreamTargets, log)
 		s.OnMTLSFailure = client.MTLSFailed
+		if cfg.Operator != "off" {
+			p := paths()
+			s.Operator = &relay.Relay{Socket: p.socket, Watch: []string{p.config}, Log: log}
+		}
 		a.Stream = s
 	}
 	if cfg.LogShipping != "off" {
@@ -255,6 +268,7 @@ func printDiagnostics(ctx context.Context, w io.Writer, cfg *config.Config, id i
 	lines = append(lines,
 		"stream: "+cfg.Stream,
 		"log shipping: "+logDiagnostics(ctx, cfg),
+		"actions: "+operatorDiagnostics(cfg),
 		fmt.Sprintf("nodeId: %s (source=%s)", id.NodeID, id.Source),
 		"hostId: "+hostID,
 		"hostName: "+hn,
@@ -278,6 +292,29 @@ func logDiagnostics(ctx context.Context, cfg *config.Config) string {
 	out := cfg.LogShipping
 	for _, p := range logs.Probe(ctx, *logConfig(cfg)) {
 		out += "; " + p
+	}
+	return out
+}
+
+// operatorDiagnostics says whether the Core may have things done here.
+func operatorDiagnostics(cfg *config.Config) string {
+	p := paths()
+	allowed, err := operator.Load(p.config)
+	switch {
+	case cfg.Operator == "off":
+		return "off (OPERATOR=off)"
+	case cfg.Stream == "off":
+		return "off (they need STREAM=auto)"
+	case errors.Is(err, fs.ErrNotExist) || err == nil && len(allowed.Allowed()) == 0:
+		return "none allowed (sudo nexora-agent operator allow …)"
+	case err != nil:
+		return "unknown (" + err.Error() + ")"
+	}
+	out := strings.Join(allowed.Allowed(), ", ")
+	if conn, err := net.DialTimeout("unix", p.socket, 2*time.Second); err != nil {
+		out += "; " + operatorService + " is NOT running"
+	} else {
+		conn.Close()
 	}
 	return out
 }

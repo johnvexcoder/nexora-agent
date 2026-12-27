@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# Nexora Agent operator for OpenRC: carries out what this host allows.
+# Added and started by `nexora-agent operator allow`.
+
+name="Nexora Agent operator"
+description="Carries out actions this host allows the Nexora Core"
+command="/usr/bin/nexora-agent"
+command_args="operator run"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=10
+respawn_period=300
+output_logger="logger -t nexora-agent-operator -p daemon.info"
+error_logger="logger -t nexora-agent-operator -p daemon.err"
+# An update may restart this service; the update itself has to go on.
+rc_cgroup_cleanup="NO"
+
+required_files="/etc/nexora-agent/operator.json"
+
+depend() {
+	need localmount
+	use logger docker
+}
+
+start_pre() {
+	checkpath -d -m 0755 /var/lib/nexora-agent-operator
+}

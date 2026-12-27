@@ -44,6 +44,9 @@ type Config struct {
 	MTLSURL string
 	// Stream is "auto" (keep the stream channel open) or "off" (HTTP only).
 	Stream string
+	// Operator is "auto" (carry actions between the Core and the operator on
+	// this host, if one runs) or "off".
+	Operator string
 	// LogShipping is "off", "journal", "containers" or "on" (both).
 	LogShipping string
 	// LogExclude lists unit and container name patterns to leave out.
@@ -142,6 +145,9 @@ func Load(getenv Getenv, warn func(string)) (*Config, error) {
 		return nil, err
 	}
 	if c.Stream, err = choice(getenv, "STREAM", "auto", "auto", "off"); err != nil {
+		return nil, err
+	}
+	if c.Operator, err = choice(getenv, "OPERATOR", "auto", "auto", "off"); err != nil {
 		return nil, err
 	}
 	if c.LogShipping, err = choice(getenv, "LOG_SHIPPING", "off", "off", "on", "journal", "containers"); err != nil {

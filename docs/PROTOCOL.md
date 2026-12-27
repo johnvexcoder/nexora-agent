@@ -146,7 +146,8 @@ unchanged.
 - Non-loopback HTTP refused unless `ALLOW_INSECURE_HTTP=true`.
 - URL validation rejects credentials, query strings, fragments, and paths outside `/api`.
 - Log shipping is opt-in per host. The agent sends lines as the application wrote them, without looking for secrets in them.
-- No secrets in the agent's own log. No inbound command execution: the live connection accepts only `collect` (report now) and `rotate` (renew the certificate).
+- No secrets in the agent's own log.
+- The agent itself carries out no commands: over the live connection it accepts `collect` (report now) and `rotate` (renew the certificate). Requests for the operator (below) pass through it sealed.
 - Server response bodies are only ever logged as a sanitized, bounded snippet (control characters stripped, ≤300 chars, TASK-029), so a broken or malicious Core cannot echo the `X-Agent-Key` back into the log, flood it, or inject log lines via CR/LF/ANSI escapes.
 
 ## Enrollment, mTLS and the stream (Go agent)
@@ -160,9 +161,49 @@ The wire formats are specified in the Core's `PROTOCOL.md`; the agent side is:
 | `internal/transport` | mTLS first, API key as fallback (on a connection error, 401, 403, 421, 495 or 496), with a cooldown before mTLS is tried again |
 | `internal/ws`, `internal/stream` | RFC 6455 client; the `nexora.agent.v1` stream with reconnect backoff, heartbeats, acknowledgements and commands |
 | `internal/logs`, `internal/agent/logs.go` | Journal and container log reader; batches as stream message `logs` or `POST /agent/logs` |
+| `internal/relay`, `internal/operator` | Actions; see below |
 | `internal/agent/certs.go` | Renewal 30 days before expiry, rotation on request, first certificate for key-only agents (`POST /agent/cert/renew`) |
 
 A stream acknowledgement is final: a report the Core answered with 4xx over the stream is not resent over HTTP. Only a stream failure (no connection, timeout) falls back to HTTP.
+
+## Actions (the operator, Go agent)
+
+Restarting a container, installing updates or opening a terminal is the work of a second process, `nexora-agent operator run`, which runs as root and only while `/etc/nexora-agent/operator.json` allows something. `nexora-agent operator allow` writes that file; it takes root on the host, and the Core can't change it.
+
+The unprivileged agent carries frames between the stream and the operator's Unix socket (`/run/nexora-agent/operator.sock`). It can't read or make them:
+
+| Stream message | Direction | Purpose |
+|----------------|-----------|---------|
+| `{"type":"op.ready","ready":bool}` | agent → Core | The operator is there, is gone, or allows something else than before |
+| `{"type":"op.open","ch"}` | Core → agent | Open a channel; `ch` is chosen by the Core |
+| `{"type":"op.data","ch","data"}` | both | One frame, base64 |
+| `{"type":"op.close","ch","reason"?}` | both | End a channel |
+
+On each channel the operator speaks first:
+
+1. **hello** `{v, epk, id, sig}`: an X25519 key made for this channel only, signed with the operator's Ed25519 identity key. The Core remembers the identity and refuses another one until an administrator accepts it.
+2. **request** `{epk, cert, sig, box}`: the Core's X25519 key, its command certificate, an ECDSA P-384 signature over `nexora-operate-request-v1`, the agent id, both one-time keys and the SHA-256 of `box`, and the sealed request `{id, action, args, by, attach, offset, credit}`.
+
+The operator accepts a request only if the certificate comes from the CA pinned at enrollment, is meant for code signing and is named `nexora-command`. Agents hold certificates of the same CA, and theirs don't qualify. The signature covers the one-time key of the hello, so a recorded request is worthless.
+
+Every later frame is sealed with AES-256-GCM. The keys come from X25519 through HKDF-SHA256, one per direction, and the nonce counts frames. The first byte says what a frame is:
+
+| Kind | Direction | Content |
+|------|-----------|---------|
+| `o` | operator → Core | Output |
+| `n` | operator → Core | JSON progress: `{job}`, `{offset}` |
+| `r` | operator → Core | JSON result `{ok, exit, message, data?, unknown?, endedAt}`, always last |
+| `i` | Core → operator | Keyboard input |
+| `w` | Core → operator | JSON `{cols, rows}` |
+| `c` | Core → operator | uint32: this many more bytes of output are welcome |
+| `x` | Core → operator | End the terminal |
+
+- `describe` needs no permission and answers what the host allows, its scripts, pools, package manager and Docker.
+- Every action belongs to one capability: `containers`, `services`, `updates`, `power`, `guests`, `maintenance`, `scripts`, `terminal` or `container-terminal`. The operator checks arguments and allowlist itself, whatever the Core has checked.
+- A job has a directory in `/var/lib/nexora-agent-operator/jobs`. It goes on when the connection or the operator ends; with `attach` the Core follows it from `offset`. The same `id` never runs twice.
+- Terminals end with their channel.
+
+Code: `internal/operator`, `internal/relay`, `cmd/nexora-agent/operator.go`.
 
 ## Versioning plan
 
