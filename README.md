@@ -114,9 +114,6 @@ Where mutual TLS can't be reached, the agent falls back to its API key. Over pla
 
 **You need** a Linux host with systemd or OpenRC, root access to it, and a running [Nexora Lab](https://github.com/johnvexcoder/nexora-lab#installation).
 
-> [!IMPORTANT]
-> The command below downloads from the [releases page](https://github.com/johnvexcoder/nexora-agent/releases). As long as there is no v3 release on it, [build it yourself](#build-it-yourself).
-
 ### 1. Create a token
 
 In Nexora, open **Settings → Agents → Enroll a host**. Choose how long the token lives and how many hosts may use it.
