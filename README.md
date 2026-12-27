@@ -94,20 +94,21 @@ It also tells Nexora right away when something changes for the worse: high tempe
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
+  N["<b>Nexora Lab</b>"]
   subgraph host["Your host"]
-    direction TB
-    L["Linux, Docker, sensors,<br/>disks, Proxmox, logs"]
     A["<b>nexora-agent</b><br/>own user, no root"]
+    L["Linux, Docker, sensors,<br/>disks, Proxmox, logs"]
     O["<b>nexora-agent-operator</b><br/>root, only if you allow something"]
-    L --> A
-    A <-- "sealed requests" --> O
   end
-  A == "mutual TLS, outgoing only" ==> N["<b>Nexora Lab</b>"]
-  A -. "API key as a fallback" .-> N
+  N <== "mutual TLS, opened by the agent" ==> A
+  A -- "reads" --> L
+  A <-- "sealed requests" --> O
 ```
 
 Two services share one binary. **nexora-agent** collects and reports. **nexora-agent-operator** carries out actions; it starts only when you allow something, and accepts only requests that the Nexora you enrolled with has signed. The first passes requests on to the second but can neither read nor make them.
+
+Where mutual TLS can't be reached, the agent falls back to its API key.
 
 ## Installation
 
