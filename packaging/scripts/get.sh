@@ -227,7 +227,7 @@ case "$FORMAT" in
 	pac) PATTERN="-${PAC}\\.pkg\\.tar\\.zst\$" ;;
 	tar) PATTERN="_linux_${ARCH}\\.tar\\.gz\$" ;;
 esac
-FILE=$(awk '{print $2}' "$TMP/SHA256SUMS" | sed 's/^\*//' | grep -E "^nexora-agent[-_]" | grep -E "$PATTERN" | head -n 1)
+FILE=$(awk '{print $2}' "$TMP/SHA256SUMS" | sed 's/^\*//' | grep -E "^nexora-agent[-_]" | grep -E -e "$PATTERN" | head -n 1)
 [ -n "$FILE" ] || die "no $FORMAT package for $ARCH in this release"
 case "$FILE" in */*|*..*) die "unexpected file name in SHA256SUMS" ;; esac
 # Packages write a pre-release their own way (3.1.0~rc1), so compare the numbers.
