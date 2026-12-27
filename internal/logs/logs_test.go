@@ -230,6 +230,11 @@ func TestJournalParse(t *testing.T) {
 	if _, ok := j.parse(line); ok {
 		t.Error("the journal's copy of a followed container was shipped twice")
 	}
+	// A user's word for it neither hides a line nor passes for root's container
+	line = []byte(journalLine("c", 1, map[string]any{"MESSAGE": "x", "CONTAINER_NAME": "web", "_UID": "1000"}))
+	if e, ok := j.parse(line); !ok || e.Stream.Container != "web@1000" {
+		t.Errorf("a user's container: %+v ok=%v", e, ok)
+	}
 }
 
 func TestJournalArgs(t *testing.T) {

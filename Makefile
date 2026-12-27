@@ -25,7 +25,7 @@ FORMATS := deb rpm apk archlinux
 BIN_DIR := build/bin
 REL_DIR := build/release
 
-.PHONY: build test cross package release clean
+.PHONY: build test cross package release clean FORCE
 
 build:
 	CGO_ENABLED=0 $(GO) build $(GOFLAGS_BUILD) -o $(BIN_DIR)/nexora-agent ./cmd/nexora-agent
@@ -34,7 +34,8 @@ test:
 	$(GO) vet $(PKGS)
 	$(GO) test -race -count=1 $(PKGS)
 
-$(BIN_DIR)/nexora-agent-linux-%:
+# Always built: Go knows best what has changed, a file's age doesn't.
+$(BIN_DIR)/nexora-agent-linux-%: FORCE
 	@mkdir -p $(BIN_DIR)
 	@case "$*" in \
 	  arm7) a=arm; v=7;; arm6) a=arm; v=6;; *) a=$*; v=;; esac; \

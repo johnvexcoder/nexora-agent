@@ -26,7 +26,7 @@ const (
 )
 
 // journalFields keeps journalctl from printing the other fifty.
-const journalFields = "MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,UNIT,USER_UNIT,_COMM,_PID,_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_TRANSPORT,CONTAINER_NAME,IMAGE_NAME"
+const journalFields = "MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,UNIT,USER_UNIT,_COMM,_PID,_UID,_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_TRANSPORT,CONTAINER_NAME,IMAGE_NAME"
 
 // journal follows the systemd journal through journalctl. Reading the files
 // directly would need libsystemd, and the agent is a static binary.
@@ -208,7 +208,12 @@ func (j *journal) parse(line []byte) (Entry, bool) {
 	e := Entry{Time: time.UnixMicro(us), Message: r.str("MESSAGE"), Level: 6, pos: position{cursor: r.str("__CURSOR")}}
 
 	if name := r.str("CONTAINER_NAME"); name != "" {
-		if j.s.containersCovered() {
+		// Anyone who may write to the journal can put a container's name on a
+		// line. Only root's word counts; what a user's own containers log
+		// (rootless Podman) carries the number of that user.
+		if uid := r.str("_UID"); uid != "" && uid != "0" {
+			name += "@" + uid
+		} else if j.s.containersCovered() {
 			return Entry{}, false
 		}
 		// The journal log driver marks everything on stderr as an error

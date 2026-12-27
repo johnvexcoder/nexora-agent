@@ -115,6 +115,13 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if got.Meta.AgentID != "agent-1" || !got.Key.Equal(b.Key) || got.Meta.CAFingerprint != b.Meta.CAFingerprint {
 		t.Fatalf("round trip lost data: %+v", got.Meta)
 	}
+	// That mTLS has worked is remembered for this CA only.
+	if got.Used(dir) {
+		t.Fatal("used before it was")
+	}
+	if err := got.NoteUsed(dir); err != nil || !got.Used(dir) || bundle(t, pkitest.NewCA(t), time.Hour).Used(dir) {
+		t.Fatalf("not remembered, or for any CA: %v", err)
+	}
 	// A swapped CA file no longer matches the pin.
 	if err := os.WriteFile(filepath.Join(dir, pki.CAFile), pkitest.NewCA(t).PEM, 0o600); err != nil {
 		t.Fatal(err)

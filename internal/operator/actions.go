@@ -45,8 +45,8 @@ type action struct {
 	name func(Args) string
 	// valid says what is wrong with the arguments, before anything runs.
 	valid func(Args) string
-	// alone keeps two jobs of one kind apart.
-	alone string
+	// alone keeps two jobs of one kind apart: those it gives the same name.
+	alone func(Args) string
 
 	// One of these carries it out: look answers at once and changes nothing,
 	// run is a job, terminal is a shell.
@@ -82,6 +82,8 @@ var (
 )
 
 func byName(a Args) string { return a.Name }
+
+func always(name string) func(Args) string { return func(Args) string { return name } }
 
 func validName(re *regexp.Regexp, what string) func(Args) string {
 	return func(a Args) string {
@@ -124,28 +126,29 @@ func init() { // a map literal would refer to itself through describe
 			run: func(ctx context.Context, t *task) Result { return t.service(ctx, verb) }}
 	}
 
-	actions["updates.check"] = action{capability: Updates, alone: "packages", run: checkUpdates}
-	actions["updates.install"] = action{capability: Updates, alone: "packages", run: installUpdates}
+	actions["updates.check"] = action{capability: Updates, alone: always("packages"), run: checkUpdates}
+	actions["updates.install"] = action{capability: Updates, alone: always("packages"), run: installUpdates}
 
-	actions["host.restart"] = action{capability: Power, alone: "power", run: func(_ context.Context, t *task) Result { return t.power("restart") }}
-	actions["host.shutdown"] = action{capability: Power, alone: "power", run: func(_ context.Context, t *task) Result { return t.power("shutdown") }}
+	actions["host.restart"] = action{capability: Power, alone: always("power"), run: func(_ context.Context, t *task) Result { return t.power("restart") }}
+	actions["host.shutdown"] = action{capability: Power, alone: always("power"), run: func(_ context.Context, t *task) Result { return t.power("shutdown") }}
 
 	for _, verb := range []string{"start", "shutdown", "stop", "restart"} {
 		actions["guest."+verb] = action{capability: Guests, name: func(a Args) string { return strconv.Itoa(a.VMID) }, valid: validGuest,
 			run: func(ctx context.Context, t *task) Result { return t.guest(ctx, verb) }}
 	}
 
-	actions["docker.prune"] = action{capability: Maintenance, alone: "docker.prune", run: dockerPrune}
-	actions["logs.rotate"] = action{capability: Maintenance, alone: "logs.rotate", run: rotateLogs,
+	actions["docker.prune"] = action{capability: Maintenance, alone: always("docker.prune"), run: dockerPrune}
+	actions["logs.rotate"] = action{capability: Maintenance, alone: always("logs.rotate"), run: rotateLogs,
 		valid: func(a Args) string {
 			if a.Days < 0 || a.Days > 3650 {
 				return "Logs can be kept for up to 3650 days."
 			}
 			return ""
 		}}
-	actions["zfs.scrub"] = action{capability: Maintenance, alone: "zfs.scrub", valid: validName(poolName, "ZFS pool"), run: scrub}
+	actions["zfs.scrub"] = action{capability: Maintenance, alone: always("zfs.scrub"), valid: validName(poolName, "ZFS pool"), run: scrub}
 
-	actions["script.run"] = action{capability: Scripts, name: byName, valid: validName(scriptName, "script"), run: runScript}
+	actions["script.run"] = action{capability: Scripts, name: byName, valid: validName(scriptName, "script"), run: runScript,
+		alone: func(a Args) string { return "script " + a.Name }}
 
 	actions["terminal"] = action{capability: Terminal, terminal: hostShell}
 	actions["container.terminal"] = action{capability: ContainerTerminal, name: byName, valid: validName(containerName, "container"), terminal: containerShell}
@@ -222,6 +225,23 @@ func validService(a Args) string {
 	return ""
 }
 
+// downUnits are services that take the host down or leave it without its
+// services. Starting one is what "power" is about, so "services" alone, even
+// for all of them, doesn't cover them.
+var downUnits = regexp.MustCompile(`^(systemd-(reboot|poweroff|halt|kexec|soft-reboot|exit|suspend|hibernate|hybrid-sleep|suspend-then-hibernate)|rescue|emergency|initrd-.*|killprocs|mount-ro)$`)
+
+// serviceRefused says why a service is off limits although the list of
+// allowed services covers its name.
+func (t *task) serviceRefused(name string) string {
+	if name == "debug-shell" {
+		return "debug-shell opens a root shell without a password, so it can't be used from here."
+	}
+	if downUnits.MatchString(name) && len(t.cfg.Allow[Power]) == 0 {
+		return fmt.Sprintf("%s takes this host down, which needs %q to be allowed.", name, Power)
+	}
+	return ""
+}
+
 // Service is one system service.
 type Service struct {
 	Name        string `json:"name"`
@@ -242,7 +262,7 @@ func listServices(ctx context.Context, t *task) Result {
 	}
 	out := []Service{}
 	for _, s := range all {
-		if t.cfg.Covers(Services, s.Name) {
+		if t.cfg.Covers(Services, s.Name) && t.serviceRefused(s.Name) == "" {
 			out = append(out, s)
 		}
 	}
@@ -295,6 +315,9 @@ func parseRCStatus(s string) []Service {
 
 func (t *task) service(ctx context.Context, verb string) Result {
 	name := strings.TrimSuffix(t.args.Name, ".service")
+	if why := t.serviceRefused(name); why != "" {
+		return failed("%s", why)
+	}
 	var exit int
 	var err error
 	switch initSystem() {
@@ -352,6 +375,9 @@ func parseUnitNames(s string) []string {
 func (t *task) aliasRefused(name string, names []string) string {
 	for _, n := range names {
 		if why := validService(Args{Name: n}); why != "" {
+			return why
+		}
+		if why := t.serviceRefused(n); why != "" {
 			return why
 		}
 		if t.cfg.Excludes(Services, n) {

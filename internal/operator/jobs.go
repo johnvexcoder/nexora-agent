@@ -9,9 +9,11 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -258,6 +260,62 @@ func (s *Server) pruneJobs() {
 	}
 }
 
+/* ── Permission taken back ──────────────────────────────────────────── */
+
+// jobRefused says why the output of a job isn't for the Core any more.
+func (s *Server) jobRefused(cfg *Config, id string) string {
+	r, ok := readRecord(s.jobDir(id))
+	if !ok {
+		return "" // follow says that there is none
+	}
+	return r.refused(s, cfg)
+}
+
+func readRecord(dir string) (Record, bool) {
+	var r Record
+	b, err := os.ReadFile(filepath.Join(dir, jobFile))
+	return r, err == nil && json.Unmarshal(b, &r) == nil
+}
+
+func (r Record) refused(s *Server, cfg *Config) string {
+	act, ok := actions[r.Action]
+	if !ok {
+		return "This version of the agent doesn't know that kind of job."
+	}
+	var args Args
+	_ = json.Unmarshal(r.Args, &args)
+	return act.refused(&task{s: s, cfg: cfg, args: args})
+}
+
+// EndDenied stops the scripts that are still running although cfg doesn't
+// allow them any more, and says which. Other jobs, like an update half way
+// through, do more harm when they are cut off than when they finish.
+func EndDenied(stateDir string, cfg *Config) []string {
+	jobs := filepath.Join(stateDir, "jobs")
+	entries, _ := os.ReadDir(jobs)
+	var ended []string
+	for _, e := range entries {
+		dir := filepath.Join(jobs, e.Name())
+		r, ok := readRecord(dir)
+		if !ok || r.Action != "script.run" || r.refused(nil, cfg) == "" || !locked(filepath.Join(dir, lockFile)) {
+			continue
+		}
+		// Whoever holds the lock has put its number there
+		b, err := os.ReadFile(filepath.Join(dir, lockFile))
+		if err != nil {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil || pid <= 1 || syscall.Kill(pid, syscall.SIGTERM) != nil {
+			continue
+		}
+		var args Args
+		_ = json.Unmarshal(r.Args, &args)
+		ended = append(ended, args.Name)
+	}
+	return ended
+}
+
 /* ── A process of its own ───────────────────────────────────────────── */
 
 // detach runs commands in a process that a restart of the operator leaves
@@ -298,6 +356,9 @@ func RunJob(dir string) error {
 	if _, ended := readResult(dir); ended {
 		return errors.New("the job has already ended")
 	}
+	if err := errors.Join(lock.Truncate(0), writePID(lock)); err != nil {
+		return err
+	}
 	b, err := os.ReadFile(filepath.Join(dir, stepsFile))
 	if err != nil {
 		return err
@@ -310,14 +371,24 @@ func RunJob(dir string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), st.Timeout)
+	told, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(told, st.Timeout)
 	defer cancel()
 	for _, one := range st.Steps {
 		if exit, err := run(ctx, st.Timeout, out, one); err != nil {
+			if told.Err() != nil {
+				return writeResult(dir, failed("Stopped, because this host doesn't allow it any more."))
+			}
 			return writeResult(dir, Result{Exit: exit, Message: err.Error()})
 		}
 	}
 	return writeResult(dir, done("%s", st.Success))
+}
+
+func writePID(f *os.File) error {
+	_, err := f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
+	return err
 }
 
 /* ── Following ──────────────────────────────────────────────────────── */

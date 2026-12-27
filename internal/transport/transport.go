@@ -10,6 +10,10 @@
 // mTLS listener with its client certificate; if that is unreachable or
 // refuses the certificate, the request goes to DASHBOARD_URL with the API
 // key, and mTLS is retried after a cooldown (1 min doubling to 15 min).
+//
+// Once mTLS has worked, a listener that can't be reached is no reason to send
+// the key over plain HTTP any more: someone on the network could block the
+// port just to see it. Then the agent waits for the listener instead.
 package transport
 
 import (
@@ -23,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +67,9 @@ type mtlsEndpoint struct {
 	tls       *tls.Config
 	downUntil time.Time
 	cooldown  time.Duration
+	// refused is set while the listener, proven to be the Core's, turns the
+	// certificate down.
+	refused bool
 }
 
 // Client posts JSON to the Core.
@@ -71,6 +79,11 @@ type Client struct {
 	Key          KeyFunc
 	HTTP         *http.Client
 	Log          *slog.Logger
+	// Proven reports whether mTLS has worked with the certificate in use and
+	// that certificate is still valid. nil means no.
+	Proven func() bool
+	// OnMTLS is called after a request went through over mTLS.
+	OnMTLS func()
 
 	mu       sync.Mutex
 	version  int
@@ -174,19 +187,47 @@ func (c *Client) LastVia() string {
 	return c.lastVia
 }
 
-// activeMTLS returns the mTLS endpoint unless it is cooling down.
+// activeMTLS returns the mTLS endpoint unless it is cooling down. There is no
+// cooling down while the key is held back: nothing else is left to try.
 func (c *Client) activeMTLS() *mtlsEndpoint {
+	held := c.keyHeld()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.mtls == nil || c.now().Before(c.mtls.downUntil) {
+	if c.mtls == nil || (!held && c.now().Before(c.mtls.downUntil)) {
 		return nil
 	}
 	return c.mtls
 }
 
+// keyHeld reports whether the API key must not be sent: it would cross the
+// network in clear although this host has a certificate that works. A Core
+// that itself turns the certificate down is another matter, since nobody else
+// can answer on the listener.
+func (c *Client) keyHeld() bool {
+	c.mu.Lock()
+	open := c.mtls == nil || c.mtls.refused
+	c.mu.Unlock()
+	return !open && InClear(c.BaseURL) && c.Proven != nil && c.Proven()
+}
+
+// InClear reports whether requests to base can be read on the network: plain
+// HTTP to anything but this host.
+func InClear(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil {
+		return true
+	}
+	if u.Scheme == "https" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())
+}
+
 // MTLSFailed records an mTLS failure (from a request or a stream dial) and
 // starts or extends the cooldown.
 func (c *Client) MTLSFailed(reason string) {
+	held := c.keyHeld()
 	c.mu.Lock()
 	ep := c.mtls
 	if ep == nil {
@@ -202,6 +243,12 @@ func (c *Client) MTLSFailed(reason string) {
 	ep.downUntil = c.now().Add(ep.cooldown)
 	cooldown := ep.cooldown
 	c.mu.Unlock()
+	if held {
+		if first {
+			c.Log.Warn(fmt.Sprintf("mTLS listener %s unavailable (%s). This host has used it before, so its API key isn't sent over plain HTTP instead; waiting for the listener. If it is gone for good, use HTTPS or set MTLS=off.", hostOf(ep.baseURL), reason), "module", "api")
+		}
+		return
+	}
 	if first {
 		c.Log.Warn(fmt.Sprintf("mTLS listener %s unavailable (%s); using DASHBOARD_URL with the API key, retrying mTLS in %s. Publish the Core's agent TLS port (AGENT_TLS_BIND_ADDRESS) to use mTLS.", hostOf(ep.baseURL), reason, cooldown), "module", "api")
 	} else {
@@ -215,9 +262,13 @@ func (c *Client) mtlsOK() {
 	if c.mtls != nil {
 		c.mtls.cooldown = 0
 		c.mtls.downUntil = time.Time{}
+		c.mtls.refused = false
 	}
 	c.lastVia = ViaMTLS
 	c.mu.Unlock()
+	if c.OnMTLS != nil {
+		c.OnMTLS()
+	}
 	if recovered {
 		c.Log.Info("mTLS listener reachable again; reporting over mTLS", "module", "api")
 	}
@@ -259,6 +310,9 @@ func (c *Client) StreamTargets() []Target {
 	}
 	if ep := c.activeMTLS(); ep != nil {
 		out = append(out, Target{Via: ViaMTLS, URL: wsURL(ep.baseURL), TLS: ep.tls, Header: hdr()})
+	}
+	if c.keyHeld() {
+		return out
 	}
 	if key, err := c.Key(); err == nil && key != "" {
 		h := hdr()
@@ -348,7 +402,15 @@ func (c *Client) postBytes(ctx context.Context, version int, path string, buf []
 		if ctx.Err() != nil {
 			return res
 		}
+		if res.Err == nil {
+			c.mu.Lock()
+			ep.refused = true
+			c.mu.Unlock()
+		}
 		c.MTLSFailed(res.Describe())
+		if c.keyHeld() {
+			return res
+		}
 	}
 	key, err := c.Key()
 	if err != nil {

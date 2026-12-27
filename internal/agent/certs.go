@@ -38,8 +38,31 @@ func (a *Agent) ApplyMTLS() {
 	if err != nil {
 		return
 	}
+	a.watchMTLS()
 	if err := a.client.EnableMTLS(base, cfg); err != nil {
 		a.log.Warn("Not using mTLS: "+err.Error(), "module", "mtls")
+	}
+}
+
+// watchMTLS remembers across restarts that mTLS has worked, which is what
+// keeps the API key off plain HTTP from then on.
+func (a *Agent) watchMTLS() {
+	if b := a.Certs.Get(); b != nil && b.Used(a.cfg.StateDir) {
+		a.mtlsUsed.Store(true)
+	}
+	a.client.Proven = func() bool {
+		b := a.Certs.Get()
+		return a.mtlsUsed.Load() && b != nil && !b.Expired(a.now())
+	}
+	a.client.OnMTLS = func() {
+		if a.mtlsUsed.Swap(true) {
+			return
+		}
+		if b := a.Certs.Get(); b != nil {
+			if err := b.NoteUsed(a.cfg.StateDir); err != nil {
+				a.log.Warn("Could not note that mTLS works: "+err.Error(), "module", "mtls")
+			}
+		}
 	}
 }
 

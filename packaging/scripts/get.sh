@@ -2,12 +2,15 @@
 # Nexora Agent installer.
 #
 #   curl -fsSL https://github.com/johnvexcoder/nexora-agent/releases/latest/download/get.sh \
-#     | sudo NEXORA_ENROLL_TOKEN=nxe_xxx sh -s -- --dashboard-url https://core.lan/api
+#     | sudo sh -s -- --dashboard-url https://core.lan/api
+#
+# It asks for the one-time token from Settings → Agents. The token isn't part
+# of the command, so it stays out of the shell's history and the process list.
 #
 # Options:
 #   --dashboard-url URL     Core API URL ending in /api (required unless already configured)
-#   --token-file FILE       enroll with a one-time token from Settings → Agents (or set
-#                           NEXORA_ENROLL_TOKEN): the agent gets a client certificate
+#   --token-file FILE       read the token from a file instead of asking for it, for
+#                           installs nobody watches (or set NEXORA_ENROLL_TOKEN)
 #   --api-key-file FILE     instead of a token, use an existing agent key (or NEXORA_API_KEY)
 #   --version X.Y.Z         release to install (default: latest)
 #   --allow-insecure-http   allow plain HTTP to a non-loopback Core (trusted LAN only)
@@ -17,6 +20,8 @@
 #                           logs where the agent can use the Docker socket (--docker)
 #   --no-start              install and configure, but don't start the service
 #   --tarball               install the static binary even if a package manager exists
+#   --require-signature     stop if the release's signature can't be checked because
+#                           cosign isn't installed
 #   --allow-unsigned        with cosign installed, still install a release that has no
 #                           signature bundle (local or mirrored builds)
 #
@@ -25,6 +30,9 @@
 # repository's release workflow: a missing or invalid signature stops the
 # install (unless --allow-unsigned is given for a missing one).
 set -eu
+
+# Everything is in a function, so a download that breaks off runs nothing.
+main() {
 
 REPO=johnvexcoder/nexora-agent
 BASE_URL=${NEXORA_AGENT_BASE_URL:-}
@@ -39,6 +47,7 @@ LOGS=false
 START=true
 FORCE_TARBALL=false
 ALLOW_UNSIGNED=false
+REQUIRE_SIGNATURE=false
 
 die() { echo "nexora-agent: $*" >&2; exit 1; }
 say() { echo "nexora-agent: $*"; }
@@ -56,13 +65,19 @@ while [ $# -gt 0 ]; do
 		--no-start) START=false; shift ;;
 		--tarball) FORCE_TARBALL=true; shift ;;
 		--allow-unsigned) ALLOW_UNSIGNED=true; shift ;;
-		-h|--help) sed -n '2,26p' "$0" 2>/dev/null || true; exit 0 ;;
+		--require-signature) REQUIRE_SIGNATURE=true; shift ;;
+		-h|--help) sed -n '/^# Options:/,/^# The download/p' "$0" 2>/dev/null | sed '$d; s/^# \{0,1\}//' || true; exit 0 ;;
 		*) die "unknown option: $1" ;;
 	esac
 done
 
 [ "$(id -u)" -eq 0 ] || die "run as root (pipe into 'sudo sh')"
 [ "$(uname -s)" = Linux ] || die "only Linux is supported"
+[ "$ALLOW_UNSIGNED$REQUIRE_SIGNATURE" != truetrue ] || die "--allow-unsigned and --require-signature exclude each other"
+if [ "$REQUIRE_SIGNATURE" = true ] && ! command -v cosign >/dev/null 2>&1; then
+	die "--require-signature needs cosign, which isn't installed (https://docs.sigstore.dev/cosign/system_config/installation/)"
+fi
+case "$VERSION" in *[!A-Za-z0-9.~+-]*) die "that is not a version: $VERSION" ;; esac
 
 # Values end up in an EnvironmentFile: allow a strict URL shape only.
 if [ -n "$DASHBOARD_URL" ]; then
@@ -90,6 +105,18 @@ if [ -n "$TOKEN_FILE_IN" ]; then
 	[ -s "$TOKEN_FILE_IN" ] || die "token file $TOKEN_FILE_IN is missing or empty"
 	TOKEN=$(tr -d ' \t\r\n' < "$TOKEN_FILE_IN")
 fi
+# Standard input is this script, so ask on the terminal itself.
+if [ -z "$TOKEN$KEY" ] && [ -n "$DASHBOARD_URL" ] && [ ! -s /etc/nexora-agent/agent-api-key ] \
+	&& [ ! -e /etc/homelab-agent/agent.env ] && (: < /dev/tty) 2>/dev/null; then
+	printf 'Token from Settings → Agents (it stays hidden; Enter to go on without one): ' > /dev/tty
+	trap 'stty echo < /dev/tty; echo > /dev/tty; exit 130' INT TERM
+	stty -echo < /dev/tty
+	IFS= read -r TOKEN < /dev/tty || TOKEN=
+	stty echo < /dev/tty
+	trap - INT TERM
+	echo > /dev/tty
+	TOKEN=$(printf '%s' "$TOKEN" | tr -d ' \t\r\n')
+fi
 if [ -n "$TOKEN" ]; then
 	[ -z "$KEY" ] || die "use either an enrollment token or an API key, not both"
 	case "$TOKEN" in nxe_*) ;; *) die "the enrollment token must start with nxe_" ;; esac
@@ -99,7 +126,7 @@ fi
 
 fetch() { # fetch URL DEST
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --proto '=https,http' --retry 3 -o "$2" "$1"
+		curl -fsSL --proto "$PROTO" --proto-redir "$PROTO" --retry 3 -o "$2" "$1"
 	elif command -v wget >/dev/null 2>&1; then
 		wget -q -O "$2" "$1"
 	else
@@ -159,6 +186,13 @@ if [ -z "$BASE_URL" ]; then
 	fi
 fi
 
+# A release fetched over HTTPS isn't redirected to anything less.
+case "$BASE_URL" in
+	https://*) PROTO='=https' ;;
+	http://*) PROTO='=https,http' ;;
+	*) die "NEXORA_AGENT_BASE_URL must be an http(s):// address" ;;
+esac
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
@@ -168,9 +202,12 @@ fetch "$BASE_URL/SHA256SUMS" "$TMP/SHA256SUMS"
 # signature, so a missing bundle is an error, not a reason to skip the check.
 if command -v cosign >/dev/null 2>&1; then
 	if fetch "$BASE_URL/SHA256SUMS.bundle" "$TMP/SHA256SUMS.bundle" 2>/dev/null; then
-		# Only the release workflow, run for a tag, may have signed it.
+		# Only the release workflow, run for a tag, may have signed it: for the
+		# very version that was asked for, if one was.
+		tag=v
+		[ "$VERSION" = latest ] || tag="v$(printf '%s' "$VERSION" | sed 's/[.+]/\\&/g')\$"
 		cosign verify-blob --bundle "$TMP/SHA256SUMS.bundle" \
-			--certificate-identity-regexp "^https://github\\.com/$REPO/\\.github/workflows/release\\.yml@refs/tags/v" \
+			--certificate-identity-regexp "^https://github\\.com/$REPO/\\.github/workflows/release\\.yml@refs/tags/$tag" \
 			--certificate-oidc-issuer https://token.actions.githubusercontent.com \
 			"$TMP/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature verification failed; refusing to install"
 		say "release signature verified"
@@ -193,6 +230,13 @@ esac
 FILE=$(awk '{print $2}' "$TMP/SHA256SUMS" | sed 's/^\*//' | grep -E "^nexora-agent[-_]" | grep -E "$PATTERN" | head -n 1)
 [ -n "$FILE" ] || die "no $FORMAT package for $ARCH in this release"
 case "$FILE" in */*|*..*) die "unexpected file name in SHA256SUMS" ;; esac
+# Packages write a pre-release their own way (3.1.0~rc1), so compare the numbers.
+if [ "$VERSION" != latest ]; then
+	case "$FILE" in
+		nexora-agent[-_]"${VERSION%%[-~+]*}"[!0-9]*) ;;
+		*) die "asked for $VERSION, but the release holds $FILE" ;;
+	esac
+fi
 
 say "downloading $FILE"
 fetch "$BASE_URL/$FILE" "$TMP/$FILE"
@@ -305,7 +349,17 @@ case "$INIT" in
 esac
 
 if ! grep -Eq '^DASHBOARD_URL=.+' "$ENV" || [ ! -s "$KEYFILE" ]; then
-	say "installed. Set DASHBOARD_URL in $ENV and the key in $KEYFILE, then start the service."
+	say "installed, but not enrolled yet. Create a token under Settings → Agents, then run:"
+	if grep -Eq '^DASHBOARD_URL=.+' "$ENV"; then
+		say "  sudo nexora-agent enroll"
+	else
+		say "  sudo nexora-agent enroll --url https://YOUR_NEXORA/api"
+	fi
+	if [ "$INIT" = openrc ]; then
+		say "  sudo rc-update add nexora-agent default && sudo rc-service nexora-agent start"
+	else
+		say "  sudo systemctl enable --now nexora-agent"
+	fi
 	exit 0
 fi
 
@@ -327,3 +381,6 @@ else
 		*) say "installed and configured; start it with: systemctl enable --now nexora-agent" ;;
 	esac
 fi
+}
+
+main "$@"

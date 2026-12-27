@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -586,6 +587,130 @@ func TestAServiceIsHeldAgainstAllItsNames(t *testing.T) {
 	tk := &task{cfg: &Config{Allow: map[string][]string{Services: {"*"}}}}
 	if tk.aliasRefused("helper", []string{"helper", "nexora-agent-operator"}) == "" {
 		t.Error("the operator can be stopped by another name")
+	}
+}
+
+func TestServicesDoNotIncludePowerOrARootShell(t *testing.T) {
+	all := &task{cfg: &Config{Allow: map[string][]string{Services: {"*"}}}}
+	power := &task{cfg: &Config{Allow: map[string][]string{Services: {"*"}, Power: {"*"}}}}
+	for _, name := range []string{"systemd-reboot", "systemd-poweroff", "systemd-halt", "systemd-suspend", "rescue", "emergency", "killprocs"} {
+		if all.serviceRefused(name) == "" || all.aliasRefused("helper", []string{"helper", name}) == "" {
+			t.Errorf("%s goes through as a service", name)
+		}
+		if why := power.serviceRefused(name); why != "" {
+			t.Errorf("%s with power: %s", name, why)
+		}
+	}
+	if power.serviceRefused("debug-shell") == "" {
+		t.Error("debug-shell can be started")
+	}
+	for _, name := range []string{"nginx", "systemd-resolved", "systemd-timesyncd", "rescue-bot", "ssh"} {
+		if why := all.serviceRefused(name); why != "" {
+			t.Errorf("%s: %s", name, why)
+		}
+	}
+}
+
+// waitFor polls until ok or fails the test.
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for i := 0; !ok(); i++ {
+		if i > 200 {
+			t.Fatal("still waiting: " + what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// shell opens a terminal and returns the number of the process in it.
+func (r *rig) shell(id string) (*Channel, string) {
+	r.t.Helper()
+	ch := r.dial(ask(id, "terminal", Args{}))
+	mark := filepath.Join(r.StateDir, id)
+	_ = ch.Send(FrameInput, []byte("echo $$ > "+mark+"; sleep 1000\n"))
+	var pid string
+	waitFor(r.t, "the shell to start", func() bool {
+		b, _ := os.ReadFile(mark)
+		pid = strings.TrimSpace(string(b))
+		return pid != ""
+	})
+	return ch, pid
+}
+
+func gone(pid string) func() bool {
+	return func() bool { _, err := os.Stat("/proc/" + pid); return err != nil }
+}
+
+func TestDenyingEndsWhatIsOpen(t *testing.T) {
+	r := newRig(t, map[string][]string{Terminal: {"*"}, Scripts: {"*"}})
+	ch, pid := r.shell("term-0000001")
+	r.script("long", "echo on; sleep 1000", 0o755)
+	job := r.dial(ask("job-00000001", "script.run", Args{Name: "long"}))
+	if kind, _, err := job.Receive(); err != nil || kind != FrameOutput {
+		t.Fatalf("%c %v", kind, err)
+	}
+
+	denied := map[string][]string{Containers: {"*"}}
+	r.allow(denied)
+	if _, res := finish(t, ch); !strings.Contains(res.Message, "doesn't allow") {
+		t.Fatalf("%+v", res)
+	}
+	waitFor(t, "the shell to end", gone(pid))
+
+	if ended := EndDenied(r.StateDir, &Config{Allow: map[string][]string{Scripts: {"long"}}}); len(ended) != 0 {
+		t.Fatalf("stopped what is still allowed: %v", ended)
+	}
+	if ended := EndDenied(r.StateDir, &Config{Allow: denied}); !slices.Equal(ended, []string{"long"}) {
+		t.Fatalf("%v", ended)
+	}
+	if _, res := finish(t, job); res.OK || !strings.Contains(res.Message, "doesn't allow it any more") {
+		t.Fatalf("%+v", res)
+	}
+	// Nor is its output handed out any longer
+	req := ask("job-00000001", "script.run", nil)
+	req.Attach = true
+	if out, res := finish(t, r.dial(req)); out != "" || !res.Unknown || !strings.Contains(res.Message, "doesn't allow") {
+		t.Fatalf("%q %+v", out, res)
+	}
+}
+
+func TestStoppingTheOperatorEndsTerminals(t *testing.T) {
+	r := newRig(t, map[string][]string{Terminal: {"*"}})
+	_, pid := r.shell("term-0000001")
+	r.stop()
+	if !gone(pid)() {
+		t.Fatalf("the shell (%s) goes on", pid)
+	}
+	r.start()
+}
+
+func TestHowMuchRunsAtOnce(t *testing.T) {
+	r := newRig(t, map[string][]string{Scripts: {"*"}})
+	wait := "echo on; while [ ! -e " + r.StateDir + "/go ]; do sleep 0.05; done"
+	start := func(n int, name string) *Channel {
+		r.script(name, wait, 0o755)
+		return r.dial(ask(fmt.Sprintf("job-%08d", n), "script.run", Args{Name: name}))
+	}
+	first := start(0, "script-0")
+	if kind, _, err := first.Receive(); err != nil || kind != FrameOutput {
+		t.Fatalf("%c %v", kind, err)
+	}
+	if _, res := finish(t, r.dial(ask("job-00000100", "script.run", Args{Name: "script-0"}))); !strings.Contains(res.Message, "still running") {
+		t.Fatalf("the same script twice: %+v", res)
+	}
+	for n := 1; n < maxJobs; n++ {
+		if kind, _, err := start(n, fmt.Sprintf("script-%d", n)).Receive(); err != nil || kind != FrameOutput {
+			t.Fatalf("job %d: %c %v", n, kind, err)
+		}
+	}
+	if _, res := finish(t, start(200, "one-more")); !strings.Contains(res.Message, "Too many jobs") {
+		t.Fatalf("%+v", res)
+	}
+	if err := os.WriteFile(filepath.Join(r.StateDir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, res := finish(t, first); !res.OK {
+		t.Fatalf("%+v", res)
 	}
 }
 

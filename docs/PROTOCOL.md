@@ -158,7 +158,7 @@ The wire formats are specified in the Core's `PROTOCOL.md`; the agent side is:
 |---------|------|
 | `internal/enroll` | `nexora-enroll-v1`: token parsing, HMAC-signed request, proof check, AES-GCM unsealing of the API key |
 | `internal/pki` | P-384 key generation; the key, certificate, pinned CA and `mtls.json` in `STATE_DIR` (0600); chain, key and pin checks on load; hot-swappable TLS 1.3 client config with server name `nexora-core` |
-| `internal/transport` | mTLS first, API key as fallback (on a connection error, 401, 403, 421, 495 or 496), with a cooldown before mTLS is tried again |
+| `internal/transport` | mTLS first, API key as fallback (on a connection error, 401, 403, 421, 495 or 496), with a cooldown before mTLS is tried again. Once mTLS has worked, a connection error no longer leads to the key when `DASHBOARD_URL` is plain HTTP to another machine: the agent keeps trying the listener (until the certificate expires) |
 | `internal/ws`, `internal/stream` | RFC 6455 client; the `nexora.agent.v1` stream with reconnect backoff, heartbeats, acknowledgements and commands |
 | `internal/logs`, `internal/agent/logs.go` | Journal and container log reader; batches as stream message `logs` or `POST /agent/logs` |
 | `internal/relay`, `internal/operator` | Actions; see below |

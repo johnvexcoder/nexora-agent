@@ -199,6 +199,11 @@ func changeAllowlist(verb string, args []string, stdin *os.File, stdout, stderr 
 		}
 	}
 	printAllowed(stdout, cfg, key.Public().(ed25519.PublicKey))
+	if verb == "deny" {
+		for _, name := range operator.EndDenied(p.state, cfg) {
+			fmt.Fprintf(stdout, "Stopped the script %s, which was still running.\n", name)
+		}
+	}
 	if *noService {
 		return nil
 	}
@@ -284,6 +289,9 @@ func printAllowed(w io.Writer, cfg *operator.Config, key ed25519.PublicKey) {
 			line += " (" + cfg.TerminalUser + ")"
 		}
 		fmt.Fprintln(w, line)
+	}
+	if groups := operator.RootThrough(cfg.TerminalUser); len(cfg.Allow[operator.Terminal]) > 0 && len(groups) > 0 {
+		fmt.Fprintf(w, "\nNote: %s can become root here (%s), so whoever may open a terminal in Nexora can too.\nTo give terminals to someone with fewer rights: nexora-agent operator allow terminal --terminal-user NAME\n", cfg.TerminalUser, strings.Join(groups, ", "))
 	}
 	fmt.Fprintln(w, "\nCompare with Settings → Agents in Nexora:")
 	if block, _ := pem.Decode([]byte(cfg.CA)); block != nil {

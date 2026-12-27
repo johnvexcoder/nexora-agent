@@ -7,6 +7,7 @@
 //	agent-cert.pem  client certificate (CN = the Core's agent id)
 //	ca-cert.pem     the agent CA, pinned at enrollment
 //	mtls.json       agent id, where to dial, the CA fingerprint
+//	mtls-used       the CA mTLS has worked with (see Bundle.Used)
 //
 // The CA is the only trust root for the mTLS connection, and the server
 // certificate is verified for the fixed name in mtls.json ("nexora-core"),
@@ -234,6 +235,20 @@ func Files(dir string) []string {
 // NeedsRenewal reports whether the certificate expires within RenewBefore.
 func (b *Bundle) NeedsRenewal(now time.Time) bool {
 	return now.Add(RenewBefore).After(b.Leaf.NotAfter)
+}
+
+// UsedFile notes in the state directory that mTLS has worked, and with which CA.
+const UsedFile = "mtls-used"
+
+// Used reports whether mTLS has worked before with the CA of b.
+func (b *Bundle) Used(dir string) bool {
+	note, err := os.ReadFile(filepath.Join(dir, UsedFile))
+	return err == nil && strings.TrimSpace(string(note)) == Fingerprint(b.CA)
+}
+
+// NoteUsed remembers that mTLS has worked with the CA of b.
+func (b *Bundle) NoteUsed(dir string) error {
+	return atomicfile.Write(filepath.Join(dir, UsedFile), []byte(Fingerprint(b.CA)+"\n"))
 }
 
 // Expired reports whether the certificate is no longer valid.

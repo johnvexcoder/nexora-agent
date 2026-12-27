@@ -20,6 +20,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/johnvexcoder/nexora-agent/internal/config"
@@ -97,6 +98,8 @@ type Agent struct {
 	// renewRefusedNoted keeps a renewal the Core refuses over the API key
 	// (it wants mTLS) to one log line until it succeeds.
 	renewRefusedNoted bool
+	// mtlsUsed is set once mTLS has worked with this host's certificate.
+	mtlsUsed atomic.Bool
 
 	mu              sync.Mutex
 	host            protocol.HostInfo

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/user"
 	"regexp"
+	"slices"
 	"syscall"
 	"time"
 	"unsafe"
@@ -78,11 +79,25 @@ func (s *Server) terminal(ctx context.Context, ch *Channel, act action, t *task,
 			}
 		}
 	}()
+	again := time.NewTicker(recheck)
+	defer again.Stop()
+	denied := ""
 loop:
 	for {
 		select {
 		case <-over:
 			break loop
+		case <-again.C:
+			// Taking the permission back ends what is open, too
+			now, err := Load(s.ConfigFile)
+			if err != nil {
+				denied = "This host's list of what is allowed can't be read any more."
+			} else if denied = act.refused(&task{s: s, cfg: now, args: t.args}); denied == "" && act.capability == Terminal && now.TerminalUser != t.cfg.TerminalUser {
+				denied = "Terminals on this host are for another user now."
+			}
+			if denied != "" {
+				break loop
+			}
 		case <-ctx.Done():
 			break loop
 		case f := <-input:
@@ -103,6 +118,9 @@ loop:
 		}
 	}
 	exit, message := sh.End()
+	if denied != "" {
+		message = denied
+	}
 	log.Info(fmt.Sprintf("Terminal closed after %s", time.Since(opened).Round(time.Second)))
 	_ = ch.SendJSON(FrameResult, Result{OK: true, Exit: exit, Message: message, EndedAt: time.Now().UnixMilli()})
 }
@@ -120,6 +138,29 @@ func CheckTerminalUser(name string) error {
 		return fmt.Errorf("there is no user %q on this host", name)
 	}
 	return nil
+}
+
+// rootGroups are groups whose members can usually become root.
+var rootGroups = []string{"root", "sudo", "wheel", "admin", "docker", "lxd", "incus-admin", "libvirt", "disk"}
+
+// RootThrough says what lets name become root on this host, as far as its
+// groups tell: nothing for an ordinary user.
+func RootThrough(name string) []string {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return nil
+	}
+	if u.Uid == "0" {
+		return []string{"it is root"}
+	}
+	var out []string
+	ids, _ := u.GroupIds()
+	for _, id := range ids {
+		if g, err := user.LookupGroupId(id); err == nil && slices.Contains(rootGroups, g.Name) {
+			out = append(out, "group "+g.Name)
+		}
+	}
+	return out
 }
 
 // loginShell goes through su, so the login is a normal one: the user's own

@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unsafe"
 
 	"github.com/johnvexcoder/nexora-agent/internal/atomicfile"
 	"github.com/johnvexcoder/nexora-agent/internal/config"
@@ -36,9 +37,10 @@ const (
 	serviceUser       = "nexora-agent"
 )
 
-const enrollUsage = `Usage: nexora-agent enroll --url https://CORE/api --token-file FILE [options]
+const enrollUsage = `Usage: nexora-agent enroll --url https://CORE/api [options]
 
-Enroll this host with a one-time token from Settings → Agents. The agent
+Enroll this host with a one-time token from Settings → Agents, which it asks
+for unless one of the options below says where it is. The agent
 generates its own key pair; the Core returns a client certificate, its CA
 and an API key (sealed with the token, so the token and key never cross the
 network in clear). The settings are written to the agent's config file.
@@ -139,7 +141,55 @@ func readToken(tokenFlag, tokenFile string, stdin io.Reader) (string, error) {
 	if t := strings.TrimSpace(os.Getenv("NEXORA_ENROLL_TOKEN")); t != "" {
 		return t, nil
 	}
-	return "", errors.New("no token: pass --token-file, --token or NEXORA_ENROLL_TOKEN")
+	if t, err := askHidden("Token from Settings → Agents (it stays hidden): "); err != nil || t != "" {
+		return t, err
+	}
+	return "", errors.New("no token: pass --token-file, or run this in a terminal to be asked for it")
+}
+
+// askHidden asks on the terminal, without showing what is typed. It returns
+// nothing where there is no terminal.
+func askHidden(prompt string) (string, error) {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return "", nil
+	}
+	defer tty.Close()
+	var old syscall.Termios
+	if err := termios(tty, syscall.TCGETS, &old); err != nil {
+		return "", nil
+	}
+	quiet := old
+	quiet.Lflag &^= syscall.ECHO
+	if err := termios(tty, syscall.TCSETS, &quiet); err != nil {
+		return "", err
+	}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	defer func() {
+		_ = termios(tty, syscall.TCSETS, &old)
+		fmt.Fprintln(tty)
+	}()
+	fmt.Fprint(tty, prompt)
+	line := make(chan string, 1)
+	go func() {
+		s, _ := bufio.NewReader(io.LimitReader(tty, 4096)).ReadString('\n')
+		line <- strings.TrimSpace(s)
+	}()
+	select {
+	case s := <-line:
+		return s, nil
+	case <-stop:
+		return "", errors.New("interrupted")
+	}
+}
+
+func termios(f *os.File, req uintptr, t *syscall.Termios) error {
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), req, uintptr(unsafe.Pointer(t))); errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 // serviceIDs returns the agent service user's uid/gid when running as root.

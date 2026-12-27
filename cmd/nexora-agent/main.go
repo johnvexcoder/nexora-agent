@@ -359,7 +359,11 @@ func mtlsDiagnostics(ctx context.Context, cfg *config.Config, b *pki.Bundle) []s
 	req, _ := http.NewRequestWithContext(pctx, http.MethodGet, base+"/agent/whoami", nil)
 	resp, err := hc.Do(req)
 	if err != nil {
-		return append(out, fmt.Sprintf("mtls endpoint: %s UNREACHABLE (%v); the agent falls back to the API key", u.Host, err))
+		instead := "the agent falls back to the API key"
+		if transport.InClear(cfg.DashboardURL) && b.Used(cfg.StateDir) && !b.Expired(time.Now()) {
+			instead = "the agent waits for it, since the API key would cross the network in clear (MTLS=off to use it anyway)"
+		}
+		return append(out, fmt.Sprintf("mtls endpoint: %s UNREACHABLE (%v); %s", u.Host, err, instead))
 	}
 	defer resp.Body.Close()
 	ver := tls.VersionName(resp.TLS.Version)

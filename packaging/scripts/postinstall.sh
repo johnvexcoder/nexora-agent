@@ -56,6 +56,22 @@ legacy_value() {
 	fi
 }
 
+# legacy_json KEY PATTERN FILE: a value in a small JSON file, if it looks right.
+legacy_json() {
+	head -c 4096 "$3" 2>/dev/null | tr -d '\n' | sed -n "s/.*\"$1\" *: *\"\{0,1\}\($2\)\"\{0,1\} *[,}].*/\\1/p"
+}
+
+# put CONTENT FILE INSTALL-OPTIONS…: write a file in one step. The content
+# waits in a directory only root can write to.
+put() {
+	put_what=$1
+	put_where=$2
+	shift 2
+	( umask 077; printf '%s\n' "$put_what" > "$CONF_DIR/.nexora-tmp" )
+	install "$@" "$CONF_DIR/.nexora-tmp" "$put_where"
+	rm -f "$CONF_DIR/.nexora-tmp"
+}
+
 # One-time migration from the Node.js agent (homelab-agent): reuse its
 # Core URL, key and node identity so the host keeps the same identity.
 configured=$(grep -E '^DASHBOARD_URL=.+' "$ENV_FILE" 2>/dev/null || true)
@@ -69,12 +85,28 @@ if [ -z "$configured" ] && [ -r "$LEGACY_CONF_DIR/agent.env" ]; then
 		done
 		legacy_key=$(legacy_value API_KEY_FILE)
 		[ -n "$legacy_key" ] || legacy_key=$LEGACY_CONF_DIR/agent-api-key
-		if [ -s "$legacy_key" ] && [ ! -s "$KEY_FILE" ]; then
-			install -m 0640 -o root -g "$USER_NAME" "$legacy_key" "$KEY_FILE"
+		# The old agent's user can write some of these files, and could have made
+		# one a link to a file that only root may read. So nothing is copied:
+		# what looks like a key or a node id is taken over, anything else isn't.
+		if [ -f "$legacy_key" ] && [ ! -s "$KEY_FILE" ]; then
+			key=$(head -c 1024 "$legacy_key" | tr -d ' \t\r\n')
+			case "$key" in
+				''|*[!A-Za-z0-9_-]*) echo "nexora-agent: $legacy_key holds no agent key; it was not taken over." ;;
+				*) if [ "${#key}" -le 512 ]; then put "$key" "$KEY_FILE" -m 0640 -o root -g "$USER_NAME"; fi ;;
+			esac
 		fi
 		set_key API_KEY_FILE "$KEY_FILE" "$ENV_FILE"
-		if [ -s "$LEGACY_STATE_DIR/node-id.json" ] && [ ! -e "$STATE_DIR/node-id.json" ]; then
-			install -m 0600 -o "$USER_NAME" -g "$USER_NAME" "$LEGACY_STATE_DIR/node-id.json" "$STATE_DIR/node-id.json"
+		old_id=$LEGACY_STATE_DIR/node-id.json
+		if [ -f "$old_id" ] && [ ! -e "$STATE_DIR/node-id.json" ]; then
+			id=$(legacy_json nodeId '[A-Za-z0-9][A-Za-z0-9._:-]*' "$old_id")
+			from=$(legacy_json source '[a-z]*' "$old_id")
+			at=$(legacy_json persistedAt '[0-9][0-9]*' "$old_id")
+			case "$from" in configured|derived|rotated|core) ;; *) from=derived ;; esac
+			if [ -n "$id" ] && [ "${#id}" -le 128 ]; then
+				put "{\"nodeId\":\"$id\",\"source\":\"$from\",\"persistedAt\":${at:-0}}" "$STATE_DIR/node-id.json" -m 0600 -o "$USER_NAME" -g "$USER_NAME"
+			else
+				echo "nexora-agent: $old_id holds no usable node id; this host gets a new one."
+			fi
 		fi
 		echo "nexora-agent: imported settings, key and node identity from $LEGACY_CONF_DIR."
 		echo "nexora-agent: stop the old agent before starting this one:  systemctl disable --now homelab-agent"

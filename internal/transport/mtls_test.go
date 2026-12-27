@@ -156,3 +156,53 @@ func TestStreamTargetsAndRawPost(t *testing.T) {
 		t.Fatal("WantsRotation false positive")
 	}
 }
+
+func TestTheKeyStaysOffPlainHTTPOnceMTLSHasWorked(t *testing.T) {
+	r := newRig(t)
+	proven := false
+	r.client.Proven = func() bool { return proven }
+	r.client.OnMTLS = func() { proven = true }
+	r.client.BaseURL = "http://core.lan/api" // reachable for nobody: any request to it would fail
+	keyAsked := 0
+	r.client.Key = func() (string, error) { keyAsked++; return "hl_k", nil }
+	send := func() Result {
+		return r.client.Send(context.Background(), protocol.HostInfo{HostID: "h"}, "/agent/report", map[string]any{}, 1)
+	}
+	if res := send(); !res.OK || !proven {
+		t.Fatalf("%+v", res)
+	}
+
+	// The port is blocked: no key, and no waiting out a cooldown either
+	up := r.client.mtls.baseURL
+	r.client.mtls.baseURL = "https://127.0.0.1:1/api"
+	for range 2 {
+		if res := send(); res.OK || res.Err == nil {
+			t.Fatalf("%+v", res)
+		}
+	}
+	if got := r.client.StreamTargets(); keyAsked != 0 || len(got) != 1 || got[0].Via != ViaMTLS {
+		t.Fatalf("key asked for %d times, targets %+v", keyAsked, got)
+	}
+	r.client.mtls.baseURL = up
+	if res := send(); !res.OK || r.client.LastVia() != ViaMTLS {
+		t.Fatalf("not back on mTLS: %+v", res)
+	}
+
+	// The Core itself turning the certificate down is no attack
+	r.refuse.Store(true)
+	send()
+	if got := r.client.StreamTargets(); keyAsked != 2 || len(got) != 1 || got[0].Via != ViaKey {
+		t.Fatalf("key asked for %d times, targets %+v", keyAsked, got)
+	}
+}
+
+func TestInClear(t *testing.T) {
+	for base, want := range map[string]bool{
+		"https://core.lan/api": false, "http://localhost:3000/api": false, "http://127.0.0.1/api": false, "http://[::1]:3000/api": false,
+		"http://core.lan/api": true, "http://192.168.1.4:3000/api": true, "http://127.0.0.1.evil.lan/api": true,
+	} {
+		if got := InClear(base); got != want {
+			t.Errorf("InClear(%s) = %v", base, got)
+		}
+	}
+}

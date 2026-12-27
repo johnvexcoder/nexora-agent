@@ -108,7 +108,7 @@ flowchart TB
 
 Two services share one binary. **nexora-agent** collects and reports. **nexora-agent-operator** carries out actions; it starts only when you allow something, and accepts only requests that the Nexora you enrolled with has signed. The first passes requests on to the second but can neither read nor make them.
 
-Where mutual TLS can't be reached, the agent falls back to its API key.
+Where mutual TLS can't be reached, the agent falls back to its API key. Over plain HTTP it does so only until mutual TLS has worked once; after that, a blocked port can't make it send the key in the clear.
 
 ## Installation
 
@@ -123,14 +123,14 @@ In Nexora, open **Settings → Agents → Enroll a host**. Choose how long the t
 
 ### 2. Run the install command
 
-Nexora shows it with your address and token filled in. It looks like this:
+Nexora shows it with your address filled in. It looks like this:
 
 ```bash
 curl -fsSL https://github.com/johnvexcoder/nexora-agent/releases/latest/download/get.sh \
-  | sudo NEXORA_ENROLL_TOKEN=nxe_xxx sh -s -- --dashboard-url https://nexora.lan/api
+  | sudo sh -s -- --dashboard-url https://nexora.lan/api
 ```
 
-It picks the right package for your system, checks it against the release's checksums, installs it, enrolls the host and starts the service.
+It asks for the token and doesn't show it while you paste it. Then it picks the right package for your system, checks it against the release's checksums, installs it, enrolls the host and starts the service.
 
 ### 3. Check it
 
@@ -153,10 +153,11 @@ Add these to the end of the install command. On a host that already has the agen
 | `--version X.Y.Z` | Installs a certain version |
 | `--no-start` | Installs and sets up, but doesn't start |
 | `--tarball` | Uses the plain binary instead of a package |
-| `--token-file FILE` | Reads the token from a file |
+| `--token-file FILE` | Reads the token from a file instead of asking, for installs nobody watches |
 | `--api-key-file FILE` | Uses an API key instead of a token |
+| `--require-signature` | Stops if the release's signature can't be checked |
 
-With [cosign](https://docs.sigstore.dev/) installed, the installer also checks that the release was signed by this repository's release workflow.
+With [cosign](https://docs.sigstore.dev/) installed, the installer also checks that the release was signed by this repository's release workflow. Without cosign it can only check that the download is complete, so install cosign first if you want to be sure who built it.
 
 <details>
 <summary><b>Supported systems</b></summary>
@@ -189,7 +190,7 @@ sudo apt install ./build/release/nexora-agent_*_amd64.deb
 Then join it to Nexora with a token and start it:
 
 ```bash
-echo 'nxe_xxx' | sudo nexora-agent enroll --url https://nexora.lan/api --token-file -
+sudo nexora-agent enroll --url https://nexora.lan/api   # asks for the token
 sudo systemctl enable --now nexora-agent
 ```
 
@@ -222,11 +223,16 @@ sudo nexora-agent operator allow containers='*,!vaultwarden' services='nginx,php
 
 An exception counts for every name a service has: `!ssh` also covers `sshd`, where that is the same one. A host that joined with an API key instead of a token asks you once to compare the fingerprint of Nexora's certificate authority.
 
-To take it back, use `deny` with the same names. This stops everything at once, even when Nexora is down:
+`services` doesn't include units that restart or shut down the host; those need `power` as well.
+
+To take it back, use `deny` with the same names. It works even when Nexora is down, closes open terminals within seconds and stops scripts that are still running. An update that is already being installed is left to finish, because cutting it off would do more harm.
 
 ```bash
 sudo nexora-agent operator deny all
 ```
+
+> [!WARNING]
+> `updates`, `scripts`, `containers` and `container-terminal` can all lead to root on the host, and so can `terminal` for a user who may use `sudo`. Allow them only if you trust everyone who may use them in Nexora. The command tells you when the terminal user can become root.
 
 ## Send logs
 
@@ -272,7 +278,7 @@ sudo systemctl restart nexora-agent
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `MTLS` | `auto` | `off` uses only the API key |
+| `MTLS` | `auto` | `off` uses only the API key, over plain HTTP too if you allow that |
 | `MTLS_URL` | port 4443 of the dashboard's host | Address for mutual TLS, if it is a different one |
 | `STREAM` | `auto` | `off` uses HTTP only, without a live connection |
 | `HOST_ID`, `HOST_NAME` | found out | Identity and name of the host in Nexora |
@@ -302,7 +308,11 @@ sudo systemctl restart nexora-agent
 - **Acting.** Every request is signed by Nexora, sealed from end to end and good for one use. The host checks it against its own list, whatever Nexora has checked before.
 - **Records.** The host's own log says what was done and who asked for it.
 
-Without HTTPS, and as long as mutual TLS isn't in use, the API key travels in the clear. The agent refuses that unless you allow it.
+What you should know:
+
+- **Without HTTPS, and as long as mutual TLS isn't in use, the API key travels in the clear.** The agent refuses that unless you allow it with `ALLOW_INSECURE_HTTP`. Open port 4443 on Nexora, and the key stays home.
+- **`--docker` and `--privileged` make the agent as good as root**, whatever sandbox it runs in. Leave them out where you don't need containers or disk health.
+- **Nexora is trusted with what you allow.** Whoever takes over your Nexora can do on this host what `operator status` lists, and nothing else.
 
 Found a security problem? Please don't post the details in public. [Open an issue](https://github.com/johnvexcoder/nexora-agent/issues) that only says you found one, and you'll hear how to send them.
 

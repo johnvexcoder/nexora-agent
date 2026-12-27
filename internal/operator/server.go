@@ -20,9 +20,17 @@ import (
 const (
 	// chunk is the most output one frame carries.
 	chunk = 16 << 10
-	// maxChannels bounds what runs at once, maxTerminals the shells.
+	// maxChannels bounds who is listening, maxTerminals the shells and
+	// maxJobs what runs at once.
 	maxChannels  = 32
 	maxTerminals = 8
+	maxJobs      = 8
+	// maxInput bounds a frame the Core sends after its request.
+	maxInput = 64 << 10
+	// recheck is how often an open terminal is held against the list again.
+	recheck = 2 * time.Second
+	// goodbye is how long shells get to end when the operator is stopped.
+	goodbye = 5 * time.Second
 )
 
 // Request is what the Core asks for, once opened.
@@ -61,6 +69,7 @@ type Server struct {
 	mu        sync.Mutex
 	running   map[string]bool
 	busy      map[string]bool
+	jobs      int
 	channels  int
 	terminals int
 }
@@ -104,6 +113,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	}
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer stop()
+	defer s.endShells()
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -131,6 +141,20 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			}()
 			s.serve(ctx, conn)
 		}()
+	}
+}
+
+// endShells waits for the open terminals to end, which they do with ctx: the
+// service's processes aren't killed with it (jobs go on), so a shell that is
+// left behind would stay.
+func (s *Server) endShells() {
+	for until := time.Now().Add(goodbye); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		s.mu.Lock()
+		n := s.terminals
+		s.mu.Unlock()
+		if n == 0 {
+			return
+		}
 	}
 }
 
@@ -162,12 +186,12 @@ func (s *Server) serve(ctx context.Context, conn net.Conn) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	credit := newCredits(req.Credit)
-	input := make(chan frame, 64)
+	input := make(chan frame, 16)
 	go func() {
 		defer cancel() // the Core or the agent hung up
 		for {
 			kind, p, err := ch.Receive()
-			if err != nil {
+			if err != nil || len(p) > maxInput {
 				return
 			}
 			if kind == FrameCredit {
@@ -185,6 +209,11 @@ func (s *Server) serve(ctx context.Context, conn net.Conn) {
 	}()
 
 	if req.Attach {
+		// What was allowed when it started may not be any more
+		if why := s.jobRefused(cfg, req.ID); why != "" {
+			_ = ch.SendJSON(FrameResult, Result{Unknown: true, Message: why})
+			return
+		}
 		_ = s.follow(ctx, ch, req.ID, req.Offset, credit)
 		return
 	}
@@ -230,18 +259,28 @@ func (s *Server) serve(ctx context.Context, conn net.Conn) {
 
 // start carries out a job whether or not anyone goes on listening.
 func (s *Server) start(req Request, act action, t *task) {
+	alone := ""
+	if act.alone != nil {
+		alone = act.alone(t.args)
+	}
 	s.mu.Lock()
-	taken := act.alone != "" && s.busy[act.alone]
-	if !taken {
-		s.busy[act.alone] = true
+	var why string
+	switch {
+	case alone != "" && s.busy[alone]:
+		why = "Another job of this kind is still running on this host."
+	case s.jobs >= maxJobs:
+		why = "Too many jobs are running on this host."
+	default:
+		s.jobs++
+		s.busy[alone] = true
 	}
 	s.running[req.ID] = true
 	s.mu.Unlock()
 	log := s.Log.With("module", "operator", "action", req.Action, "args", string(req.Args), "by", req.By, "job", req.ID)
 	go func() {
 		var r Result
-		if taken {
-			r = failed("Another job of this kind is still running on this host.")
+		if why != "" {
+			r = failed("%s", why)
 		} else {
 			log.Info("Started")
 			r = act.run(context.Background(), t)
@@ -260,8 +299,9 @@ func (s *Server) start(req Request, act action, t *task) {
 		_ = t.job.out.f.Close()
 		s.mu.Lock()
 		delete(s.running, req.ID)
-		if !taken {
-			delete(s.busy, act.alone)
+		if why == "" {
+			s.jobs--
+			delete(s.busy, alone)
 		}
 		s.mu.Unlock()
 		if r.OK && t.after != nil {
