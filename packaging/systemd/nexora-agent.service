@@ -57,7 +57,8 @@ TasksMax=64
 #     /etc/systemd/system/nexora-agent.service.d/privileged.conf
 #   systemctl daemon-reload && systemctl restart nexora-agent
 # Docker data needs the socket: add the service user to the docker group or
-# use the docker.conf drop-in from the same folder.
+# use the docker.conf drop-in from the same folder. Shipping the system
+# journal (LOG_SHIPPING) needs journal.conf from there.
 
 [Install]
 WantedBy=multi-user.target

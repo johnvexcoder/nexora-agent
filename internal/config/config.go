@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,7 +44,17 @@ type Config struct {
 	MTLSURL string
 	// Stream is "auto" (keep the stream channel open) or "off" (HTTP only).
 	Stream string
+	// LogShipping is "off", "journal", "containers" or "on" (both).
+	LogShipping string
+	// LogExclude lists unit and container name patterns to leave out.
+	LogExclude []string
+	// LogRateLimit is the most lines a second shipped from one source.
+	LogRateLimit int
 }
+
+// ShipJournal and ShipContainers read LogShipping.
+func (c *Config) ShipJournal() bool    { return c.LogShipping == "on" || c.LogShipping == "journal" }
+func (c *Config) ShipContainers() bool { return c.LogShipping == "on" || c.LogShipping == "containers" }
 
 // Defaults match src/core/config.ts.
 const (
@@ -54,6 +65,7 @@ const (
 	DefaultMaxEventsPerReport = 50
 	DefaultHostRoot           = "/"
 	DefaultStateDir           = "/var/lib/homelab-agent"
+	DefaultLogRateLimit       = 200
 )
 
 // APIKeyPrefix is the Core discriminator every issued key starts with.
@@ -130,6 +142,21 @@ func Load(getenv Getenv, warn func(string)) (*Config, error) {
 		return nil, err
 	}
 	if c.Stream, err = choice(getenv, "STREAM", "auto", "auto", "off"); err != nil {
+		return nil, err
+	}
+	if c.LogShipping, err = choice(getenv, "LOG_SHIPPING", "off", "off", "on", "journal", "containers"); err != nil {
+		return nil, err
+	}
+	for _, p := range strings.Split(getenv("LOG_EXCLUDE"), ",") {
+		if p = strings.TrimSuffix(strings.TrimSpace(p), ".service"); p == "" {
+			continue
+		}
+		if _, err := path.Match(p, ""); err != nil {
+			return nil, fmt.Errorf("LOG_EXCLUDE has an invalid pattern %q", p)
+		}
+		c.LogExclude = append(c.LogExclude, p)
+	}
+	if c.LogRateLimit, err = intVar(getenv, "LOG_RATE_LIMIT", DefaultLogRateLimit); err != nil {
 		return nil, err
 	}
 	if raw := strings.TrimSpace(getenv("MTLS_URL")); raw != "" {

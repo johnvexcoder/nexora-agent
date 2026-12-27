@@ -39,6 +39,7 @@ import (
 	"github.com/johnvexcoder/nexora-agent/internal/host"
 	"github.com/johnvexcoder/nexora-agent/internal/hostfs"
 	"github.com/johnvexcoder/nexora-agent/internal/identity"
+	"github.com/johnvexcoder/nexora-agent/internal/logs"
 	"github.com/johnvexcoder/nexora-agent/internal/logx"
 	"github.com/johnvexcoder/nexora-agent/internal/pki"
 	"github.com/johnvexcoder/nexora-agent/internal/plugin"
@@ -107,8 +108,9 @@ Commands:
 Configuration is read from the environment: DASHBOARD_URL, API_KEY or
 API_KEY_FILE, and optionally HOST_ID, HOST_NAME, STATE_DIR, POLL_INTERVAL,
 EVENT_CHECK_INTERVAL, PROTOCOL_VERSION, ALLOW_INSECURE_HTTP, DOCKER_SOCKET,
-HOST_ROOT, LOG_LEVEL, MAX_EVENTS_PER_REPORT, MTLS (auto|off), MTLS_URL and
-STREAM (auto|off).
+HOST_ROOT, LOG_LEVEL, MAX_EVENTS_PER_REPORT, MTLS (auto|off), MTLS_URL,
+STREAM (auto|off), LOG_SHIPPING (off|on|journal|containers), LOG_EXCLUDE and
+LOG_RATE_LIMIT.
 `
 
 func healthcheck(stderr io.Writer) int {
@@ -197,11 +199,22 @@ func start(diagnose bool, stdout, stderr io.Writer) int {
 		s.OnMTLSFailure = client.MTLSFailed
 		a.Stream = s
 	}
+	if cfg.LogShipping != "off" {
+		a.Logs = logConfig(cfg)
+	}
 	if err := a.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error(err.Error(), "module", "main")
 		return 1
 	}
 	return 0
+}
+
+func logConfig(cfg *config.Config) *logs.Config {
+	return &logs.Config{
+		Journal: cfg.ShipJournal(), Containers: cfg.ShipContainers(),
+		Exclude: cfg.LogExclude, RateLimit: cfg.LogRateLimit,
+		StateDir: cfg.StateDir, DockerSocket: cfg.DockerSocket, HostRoot: cfg.HostRoot,
+	}
 }
 
 func dashboardSummary(raw string) string {
@@ -241,6 +254,7 @@ func printDiagnostics(ctx context.Context, w io.Writer, cfg *config.Config, id i
 	lines = append(lines, mtlsDiagnostics(ctx, cfg, bundle)...)
 	lines = append(lines,
 		"stream: "+cfg.Stream,
+		"log shipping: "+logDiagnostics(ctx, cfg),
 		fmt.Sprintf("nodeId: %s (source=%s)", id.NodeID, id.Source),
 		"hostId: "+hostID,
 		"hostName: "+hn,
@@ -254,6 +268,18 @@ func printDiagnostics(ctx context.Context, w io.Writer, cfg *config.Config, id i
 		fmt.Fprintln(w, "[diagnose] "+l)
 	}
 	fmt.Fprintln(w, "[diagnose] ------------------------------------")
+}
+
+// logDiagnostics says what is shipped and whether each source can be read.
+func logDiagnostics(ctx context.Context, cfg *config.Config) string {
+	if cfg.LogShipping == "off" {
+		return "off (LOG_SHIPPING=off)"
+	}
+	out := cfg.LogShipping
+	for _, p := range logs.Probe(ctx, *logConfig(cfg)) {
+		out += "; " + p
+	}
+	return out
 }
 
 // mtlsDiagnostics describes the client certificate and probes the listener

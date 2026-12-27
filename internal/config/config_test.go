@@ -165,3 +165,30 @@ func TestStateDirChecks(t *testing.T) {
 		t.Fatalf("missing STATE_DIR is created later: %v", err)
 	}
 }
+
+func TestLogShipping(t *testing.T) {
+	c, err := Load(env(base(t)), nil)
+	if err != nil || c.ShipJournal() || c.ShipContainers() || c.LogRateLimit != 200 {
+		t.Fatalf("logs must stay on the host unless asked for: %+v %v", c, err)
+	}
+	for mode, want := range map[string][2]bool{"on": {true, true}, "journal": {true, false}, "containers": {false, true}, "off": {false, false}} {
+		m := base(t)
+		m["LOG_SHIPPING"] = mode
+		c, err := Load(env(m), nil)
+		if err != nil || c.ShipJournal() != want[0] || c.ShipContainers() != want[1] {
+			t.Errorf("%s: %+v %v", mode, c, err)
+		}
+	}
+	m := base(t)
+	m["LOG_EXCLUDE"] = " sshd.service, vault*,,audit"
+	if c, err := Load(env(m), nil); err != nil || strings.Join(c.LogExclude, "|") != "sshd|vault*|audit" {
+		t.Errorf("exclude: %v %v", c, err)
+	}
+	for k, v := range map[string]string{"LOG_SHIPPING": "true", "LOG_EXCLUDE": "a,[", "LOG_RATE_LIMIT": "0"} {
+		m := base(t)
+		m[k] = v
+		if _, err := Load(env(m), nil); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s=%s: %v", k, v, err)
+		}
+	}
+}

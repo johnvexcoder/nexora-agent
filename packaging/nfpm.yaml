@@ -53,6 +53,8 @@ contents:
     dst: /usr/share/nexora-agent/privileged.conf
   - src: packaging/systemd/docker.conf
     dst: /usr/share/nexora-agent/docker.conf
+  - src: packaging/systemd/journal.conf
+    dst: /usr/share/nexora-agent/journal.conf
   - src: LICENSE
     dst: /usr/share/licenses/nexora-agent/LICENSE
 

@@ -286,7 +286,8 @@ release `SHA256SUMS` and, if `cosign` is installed, checks the signature on
 `SHA256SUMS`. It then installs the package, enrolls the host (or writes the
 key file), and starts the service. Options: `--version`, `--token-file`,
 `--api-key-file`, `--allow-insecure-http`, `--privileged`, `--docker`,
-`--no-start`, `--tarball`, `--allow-unsigned`.
+`--logs`, `--no-start`, `--tarball`, `--allow-unsigned`. Running it again on
+an installed host upgrades the agent and adds the options you pass.
 
 Packages: `.deb` (Debian, Ubuntu, Proxmox VE, Raspberry Pi OS), `.rpm`
 (Fedora, RHEL, Rocky, Alma, openSUSE), `.apk` with OpenRC (Alpine) and
@@ -313,7 +314,8 @@ they share a key and node identity.
 
 `nexora-agent run` (default), `enroll`, `diagnose` (never prints the key),
 `healthcheck` and `version`. New variables: `PUBLIC_IP_CHECK=false` turns off
-the public IP lookup; `MTLS`, `MTLS_URL` and `STREAM` are described below.
+the public IP lookup; `MTLS`, `MTLS_URL`, `STREAM` and the `LOG_*` settings
+are described below.
 
 ### Enrollment, mutual TLS and the live connection
 
@@ -358,6 +360,44 @@ Then the agent:
 `nexora-agent diagnose` shows the certificate, whether the listener accepts
 it, and the stream setting.
 
+### Logs
+
+The agent can send the host's systemd journal and container logs to the Core,
+where the Logs page searches them. This is **off by default**: logs can contain
+personal data and secrets that applications print. To turn it on, also on a
+host that already runs the agent:
+
+```bash
+curl -fsSL https://github.com/johnvexcoder/nexora-agent/releases/latest/download/get.sh \
+  | sudo sh -s -- --logs
+```
+
+That sets `LOG_SHIPPING=on` and installs the `journal.conf` drop-in, which lets
+the agent read the system journal through the `systemd-journal` group.
+Container logs come through the Docker or Podman socket and need `--docker` as
+well. `nexora-agent diagnose` shows what each source sends or why it doesn't.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LOG_SHIPPING` | `off` | `on` (both sources), `journal`, `containers` or `off` |
+| `LOG_EXCLUDE` | empty | Units and containers to leave out, separated by commas; `*` is a wildcard (`cron,test-*`) |
+| `LOG_RATE_LIMIT` | `200` | Lines per second one unit or container may send, with bursts of ten times that. The rest is dropped and a note says how many. `0` = no limit |
+
+- To keep one container's logs on the host, give it the label
+  `nexora.logs=false`.
+- Nothing is copied to disk. The agent remembers how far the Core has
+  confirmed each source and waits while the Core is down, then catches up from
+  the host's own logs, up to 24 hours back. Lines the host has rotated away by
+  then are lost.
+- A new host starts with its latest 1000 journal lines and 200 lines per
+  container.
+- Lines over 8 KB are cut. Terminal colours and control characters are removed.
+- Alpine and other hosts without systemd have no journal: only container logs
+  are sent. Containers whose log driver can't be read back (`syslog`, `none`)
+  are skipped.
+- It needs a Core with log support. An older one answers 404, and the agent
+  asks again every 10 minutes.
+
 ### Security
 
 The agent only makes outbound connections and never follows redirects. Its
@@ -366,7 +406,8 @@ runs as the unprivileged `nexora-agent` user in a hardened systemd unit
 (`systemd-analyze security`: 1.7). SMART and some sensors need root: opt in
 per host with `get.sh --privileged` or the drop-in in
 `/usr/share/nexora-agent/`. Docker data needs the `docker` group, which is
-root-equivalent, so it is off unless you pass `--docker`.
+root-equivalent, so it is off unless you pass `--docker`. Reading the system
+journal needs the `systemd-journal` group, off unless you pass `--logs`.
 
 ### What changed
 
@@ -459,6 +500,7 @@ All configuration happens via environment variables (set in `.env` or systemd en
 | `HOST_NAME` | auto | Override display name |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket path |
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
+| `LOG_SHIPPING`, `LOG_EXCLUDE`, `LOG_RATE_LIMIT` | `off`, empty, `200` | Send this host's logs to the Core. Go agent only, see [Logs](#logs) |
 | `MAX_EVENTS_PER_REPORT` | `50` | Max events per report batch |
 | `PROTOCOL_VERSION` | `0` | Wire protocol version. `0` = v0 implicit format (current Core). `1` = explicit v1 envelope (`payload` + `X-Protocol-Version`) — requires a Core that parses v1 |
 

@@ -5,12 +5,13 @@ Source of truth: `nexora-workspace/docs/CORE-AGENT-PROTOCOL.md`
 
 ## What the Agent sends
 
-The Agent is strictly outbound. It talks to exactly three endpoints under
+The Agent is strictly outbound. It talks to these endpoints under
 `DASHBOARD_URL` (which must end in `/api`):
 
 1. `POST /agent/register` — host identity + `capabilities[]` + enabled plugin ids. On success the dashboard echoes the canonical `hostId` in the response body; the agent adopts it when safe (see "Node identity").
 2. `POST /agent/report` — telemetry. Full `AgentReport` on first boot, delta reports (only freshly collected `PluginData[]`) afterwards.
 3. `POST /agent/events` — `{ hostId, events[] }` batches.
+4. `POST /agent/logs` — batches of log lines. Go agent only, and only with `LOG_SHIPPING` on.
 
 Every request carries:
 
@@ -98,6 +99,7 @@ double as legitimate "no data" values and cannot be distinguished by context.
 - Exponential backoff with jitter (1 s → max 300 s, cap 10 failures) for reports and events. The backoff grows monotonically, so there is no tight reconnect loop.
 - Self-healing reconnection (TASK-030): after `MAX_REPORT_FAILURES` (10) consecutive report failures the agent treats its registration as stale, drops it and re-registers on the next cycle — refreshing identity/key alignment after a long outage where the Core rotated the API key or re-provisioned the agent row. The demotion is still governed by the 300 s backoff, so it never tight-loops. A successful report resets the failure counter.
 - Failed registration is retried on the next report cycle; an identity conflict (`409`) rotates a non-pinned identity once (see "Node identity").
+- Log lines are not queued: `STATE_DIR/log-positions.json` holds the journal cursor and the time of each container's last line the Core confirmed. While a batch can't be delivered nothing more is read, and after an outage or restart reading resumes there, up to 24 h back. A lost acknowledgement means a batch is sent twice; the Core drops lines it already has.
 - Health state persisted to `STATE_DIR/health.json`; `healthcheck.ts` fails when stale.
 
 ## Node identity (TASK-028)
@@ -143,7 +145,8 @@ unchanged.
 - Key format is validated at load time and again on every `API_KEY_FILE` re-read: `[A-Za-z0-9_-]`, 1–512 chars, no whitespace or control characters (TASK-029). A malformed key fails fast at startup — or, when a rotated file is replaced with an invalid key, fails the next request closed instead of sending a malformed header — and is never transmitted or echoed in errors. The installer already enforced this charset, so all existing installations remain valid; this is validation hardening only, not a wire-format change. A key that does not start with the Core discriminator prefix `hl_` logs a startup warning (the Core rejects such keys).
 - Non-loopback HTTP refused unless `ALLOW_INSECURE_HTTP=true`.
 - URL validation rejects credentials, query strings, fragments, and paths outside `/api`.
-- No secrets in logs. No inbound command execution: the live connection accepts only `collect` (report now) and `rotate` (renew the certificate).
+- Log shipping is opt-in per host. The agent sends lines as the application wrote them, without looking for secrets in them.
+- No secrets in the agent's own log. No inbound command execution: the live connection accepts only `collect` (report now) and `rotate` (renew the certificate).
 - Server response bodies are only ever logged as a sanitized, bounded snippet (control characters stripped, ≤300 chars, TASK-029), so a broken or malicious Core cannot echo the `X-Agent-Key` back into the log, flood it, or inject log lines via CR/LF/ANSI escapes.
 
 ## Enrollment, mTLS and the stream (Go agent)
@@ -156,11 +159,18 @@ The wire formats are specified in the Core's `PROTOCOL.md`; the agent side is:
 | `internal/pki` | P-384 key generation; the key, certificate, pinned CA and `mtls.json` in `STATE_DIR` (0600); chain, key and pin checks on load; hot-swappable TLS 1.3 client config with server name `nexora-core` |
 | `internal/transport` | mTLS first, API key as fallback (on a connection error, 401, 403, 421, 495 or 496), with a cooldown before mTLS is tried again |
 | `internal/ws`, `internal/stream` | RFC 6455 client; the `nexora.agent.v1` stream with reconnect backoff, heartbeats, acknowledgements and commands |
+| `internal/logs`, `internal/agent/logs.go` | Journal and container log reader; batches as stream message `logs` or `POST /agent/logs` |
 | `internal/agent/certs.go` | Renewal 30 days before expiry, rotation on request, first certificate for key-only agents (`POST /agent/cert/renew`) |
 
 A stream acknowledgement is final: a report the Core answered with 4xx over the stream is not resent over HTTP. Only a stream failure (no connection, timeout) falls back to HTTP.
 
 ## Versioning plan
+
+Log batches carry no version: `POST /agent/logs` and the stream message `logs`
+always use the body described in the Core's `PROTOCOL.md`, never the v1
+envelope. A Core without log support answers 400 or 404. The agent then waits
+10 minutes and asks again, and the protocol version of its reports is not
+affected.
 
 The v0 format is implicit (derived from `agentVersion`). Nexora defines a
 versioned target contract:

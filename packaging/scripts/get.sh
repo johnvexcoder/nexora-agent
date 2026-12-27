@@ -13,6 +13,8 @@
 #   --allow-insecure-http   allow plain HTTP to a non-loopback Core (trusted LAN only)
 #   --privileged            run as root so SMART and every sensor are readable
 #   --docker                give the agent read access to the Docker socket
+#   --logs                  send this host's logs: the system journal, and container
+#                           logs where the agent can use the Docker socket (--docker)
 #   --no-start              install and configure, but don't start the service
 #   --tarball               install the static binary even if a package manager exists
 #   --allow-unsigned        with cosign installed, still install a release that has no
@@ -33,6 +35,7 @@ TOKEN_FILE_IN=
 INSECURE=false
 PRIVILEGED=false
 DOCKER=false
+LOGS=false
 START=true
 FORCE_TARBALL=false
 ALLOW_UNSIGNED=false
@@ -49,10 +52,11 @@ while [ $# -gt 0 ]; do
 		--allow-insecure-http) INSECURE=true; shift ;;
 		--privileged) PRIVILEGED=true; shift ;;
 		--docker) DOCKER=true; shift ;;
+		--logs) LOGS=true; shift ;;
 		--no-start) START=false; shift ;;
 		--tarball) FORCE_TARBALL=true; shift ;;
 		--allow-unsigned) ALLOW_UNSIGNED=true; shift ;;
-		-h|--help) sed -n '2,23p' "$0" 2>/dev/null || true; exit 0 ;;
+		-h|--help) sed -n '2,26p' "$0" 2>/dev/null || true; exit 0 ;;
 		*) die "unknown option: $1" ;;
 	esac
 done
@@ -216,6 +220,9 @@ case "$FORMAT" in
 			sed 's#/usr/bin/nexora-agent#/usr/local/bin/nexora-agent#' "$src/systemd/nexora-agent.service" > /etc/systemd/system/nexora-agent.service
 			install -D -m 0644 "$src/systemd/privileged.conf" /usr/local/share/nexora-agent/privileged.conf
 			install -D -m 0644 "$src/systemd/docker.conf" /usr/local/share/nexora-agent/docker.conf
+			if [ -f "$src/systemd/journal.conf" ]; then
+				install -D -m 0644 "$src/systemd/journal.conf" /usr/local/share/nexora-agent/journal.conf
+			fi
 		elif [ -d /etc/init.d ] && command -v openrc-run >/dev/null 2>&1; then
 			sed 's#/usr/bin/nexora-agent#/usr/local/bin/nexora-agent#' "$src/openrc/nexora-agent" > /etc/init.d/nexora-agent
 			chmod 0755 /etc/init.d/nexora-agent
@@ -241,6 +248,7 @@ set_key() {
 
 [ -n "$DASHBOARD_URL" ] && set_key DASHBOARD_URL "$DASHBOARD_URL"
 [ "$INSECURE" = true ] && set_key ALLOW_INSECURE_HTTP true
+[ "$LOGS" = true ] && set_key LOG_SHIPPING on
 if [ -n "$KEY" ]; then
 	( umask 027; printf '%s\n' "$KEY" > "$KEYFILE" )
 	chown root:"$GROUP" "$KEYFILE"
@@ -276,8 +284,19 @@ case "$INIT" in
 		install -d "$dropins"
 		[ "$PRIVILEGED" = true ] && install -m 0644 "$share/privileged.conf" "$dropins/privileged.conf"
 		[ "$DOCKER" = true ] && install -m 0644 "$share/docker.conf" "$dropins/docker.conf"
+		if [ "$LOGS" = true ]; then
+			# systemd refuses to start a unit that names a missing group
+			if ! getent group systemd-journal >/dev/null 2>&1; then
+				say "warning: no 'systemd-journal' group on this host; the system journal is not sent"
+			elif [ ! -f "$share/journal.conf" ]; then
+				say "warning: this agent version can't send logs; install a newer one"
+			else
+				install -m 0644 "$share/journal.conf" "$dropins/journal.conf"
+			fi
+		fi
 		[ -d /run/systemd/system ] && systemctl daemon-reload ;;
 	openrc)
+		[ "$LOGS" = true ] && say "note: this host has no systemd journal; only container logs are sent"
 		if [ "$PRIVILEGED" = true ]; then
 			install -d /etc/conf.d
 			printf 'NEXORA_AGENT_USER=root\nNEXORA_AGENT_GROUP=root\n' > /etc/conf.d/nexora-agent

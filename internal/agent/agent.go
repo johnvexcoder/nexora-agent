@@ -25,6 +25,7 @@ import (
 	"github.com/johnvexcoder/nexora-agent/internal/config"
 	"github.com/johnvexcoder/nexora-agent/internal/health"
 	"github.com/johnvexcoder/nexora-agent/internal/identity"
+	"github.com/johnvexcoder/nexora-agent/internal/logs"
 	"github.com/johnvexcoder/nexora-agent/internal/pki"
 	"github.com/johnvexcoder/nexora-agent/internal/plugin"
 	"github.com/johnvexcoder/nexora-agent/internal/protocol"
@@ -88,6 +89,8 @@ type Agent struct {
 	Certs *pki.Holder
 	// Stream is the persistent channel; nil when STREAM=off.
 	Stream *stream.Client
+	// Logs selects the log sources to ship; nil when LOG_SHIPPING=off.
+	Logs *logs.Config
 
 	renewReq       chan string
 	bootstrapAfter time.Time
@@ -154,6 +157,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.Certs != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.certLoop(ctx) }()
+	}
+	if a.Logs != nil {
+		shipper := logs.New(*a.Logs, a.deliverLogs, a.log)
+		wg.Add(1)
+		go func() { defer wg.Done(); shipper.Run(ctx) }()
 	}
 	wg.Add(2)
 	go func() {

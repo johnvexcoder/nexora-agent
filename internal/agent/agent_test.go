@@ -13,6 +13,7 @@ import (
 
 	"github.com/johnvexcoder/nexora-agent/internal/config"
 	"github.com/johnvexcoder/nexora-agent/internal/identity"
+	"github.com/johnvexcoder/nexora-agent/internal/logs"
 	"github.com/johnvexcoder/nexora-agent/internal/plugin"
 	"github.com/johnvexcoder/nexora-agent/internal/protocol"
 	"github.com/johnvexcoder/nexora-agent/internal/queue"
@@ -274,5 +275,26 @@ func TestEventBatchRespectsCoreLimit(t *testing.T) {
 	}
 	if len(a.pending) != 50 {
 		t.Fatalf("pending %d", len(a.pending))
+	}
+}
+
+func TestLogsOnAnOlderCoreKeepTheProtocol(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	a, _, _ := setup(t, &core{}, identity.Identity{NodeID: "n1"})
+	a.client = transport.New(srv.URL+"/api", "3.0.0", 1, func() (string, error) { return "hl_k", nil }, a.log)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if res := a.deliverLogs(ctx, &logs.Batch{}); res.Err == nil {
+		t.Fatal("sent before the host was registered")
+	}
+	a.registered = true
+	b := &logs.Batch{}
+	if res := a.deliverLogs(context.Background(), b); res.Status != http.StatusNotFound || b.HostID != "n1" {
+		t.Fatalf("%+v host %q", res, b.HostID)
+	}
+	if v := a.client.Version(); v != 1 {
+		t.Fatalf("a missing log endpoint downgraded reports to v%d", v)
 	}
 }

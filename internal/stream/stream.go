@@ -360,7 +360,7 @@ func (c *Client) detach(conn *ws.Conn) {
 // ErrNotConnected is returned by Send when the stream is down.
 var ErrNotConnected = errors.New("stream not connected")
 
-// Send sends a report or events payload and waits for its acknowledgement.
+// Send sends a report, events or logs payload and waits for its acknowledgement.
 func (c *Client) Send(ctx context.Context, typ string, payload any) (Ack, error) {
 	c.mu.Lock()
 	conn := c.conn
