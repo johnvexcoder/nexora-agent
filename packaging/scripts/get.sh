@@ -73,6 +73,9 @@ done
 
 [ "$(id -u)" -eq 0 ] || die "run as root (pipe into 'sudo sh')"
 [ "$(uname -s)" = Linux ] || die "only Linux is supported"
+for tool in awk grep sed sha256sum; do
+	command -v "$tool" >/dev/null 2>&1 || die "$tool is needed and not installed"
+done
 [ "$ALLOW_UNSIGNED$REQUIRE_SIGNATURE" != truetrue ] || die "--allow-unsigned and --require-signature exclude each other"
 if [ "$REQUIRE_SIGNATURE" = true ] && ! command -v cosign >/dev/null 2>&1; then
 	die "--require-signature needs cosign, which isn't installed (https://docs.sigstore.dev/cosign/system_config/installation/)"

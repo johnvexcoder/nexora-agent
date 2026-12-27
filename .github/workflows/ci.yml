@@ -89,7 +89,7 @@ jobs:
           try fedora:latest
           try alpine:latest
           try archlinux:latest
-          try opensuse/tumbleweed
+          try opensuse/tumbleweed 'zypper --non-interactive --quiet install gawk > /dev/null'
       - name: Alpine knows the version
         run: |
           file="$(basename build/release/nexora-agent_*_x86_64.apk _x86_64.apk)"
