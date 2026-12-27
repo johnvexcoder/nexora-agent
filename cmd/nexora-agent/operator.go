@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -51,6 +53,9 @@ Names narrow it down, with * as a wildcard and ! to leave something out:
 
 Options:
   --terminal-user NAME   the user terminals log in as (default: whoever ran sudo)
+  --trust-ca FINGERPRINT the Core's CA, as shown under Settings → Agents. Only
+                         needed when this host wasn't enrolled with a token as
+                         root; without it you are asked
   --no-service           change the list only; don't enable or start the service
 `)
 	return b.String()
@@ -66,7 +71,7 @@ func paths() operatorPaths {
 	}
 }
 
-func runOperator(args []string, stdout, stderr io.Writer) int {
+func runOperator(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, operatorUsage())
 		return 2
@@ -78,7 +83,7 @@ func runOperator(args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch args[0] {
 	case "allow", "deny":
-		err = changeAllowlist(args[0], args[1:], stdout, stderr)
+		err = changeAllowlist(args[0], args[1:], stdin, stdout, stderr)
 	case "status":
 		err = operatorStatus(stdout)
 	case "run":
@@ -103,11 +108,12 @@ func runOperator(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func changeAllowlist(verb string, args []string, stdout, stderr io.Writer) error {
+func changeAllowlist(verb string, args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	fl := flag.NewFlagSet("operator", flag.ContinueOnError)
 	fl.SetOutput(stderr)
 	fl.Usage = func() { fmt.Fprint(stderr, operatorUsage()) }
 	terminalUser := fl.String("terminal-user", "", "")
+	trustCA := fl.String("trust-ca", "", "")
 	noService := fl.Bool("no-service", false, "")
 	configPath := fl.String("config", defaultConfigFile, "")
 	var what []string
@@ -171,7 +177,7 @@ func changeAllowlist(verb string, args []string, stdout, stderr io.Writer) error
 				return err
 			}
 		}
-		if err := trustCore(cfg, *configPath); err != nil {
+		if err := trustCore(cfg, *configPath, confirmCA(*trustCA, stdin, stdout)); err != nil {
 			return err
 		}
 	}
@@ -199,10 +205,36 @@ func changeAllowlist(verb string, args []string, stdout, stderr io.Writer) error
 	return switchService(len(cfg.Allowed()) > 0, stdout)
 }
 
-// trustCore pins the CA and agent id of this host's enrollment. The agent's
-// state belongs to the agent's own user, so what is copied from there is
-// shown for comparison with the Core.
-func trustCore(cfg *operator.Config, envPath string) error {
+// confirmCA asks root whether a CA is the Core's, or takes the answer from
+// --trust-ca.
+func confirmCA(expected string, stdin *os.File, stdout io.Writer) func(string) error {
+	const where = "Settings → Agents in Nexora, \"Agent CA (SHA-256)\""
+	plain := func(s string) string {
+		return strings.ToUpper(strings.NewReplacer(":", "", " ", "").Replace(s))
+	}
+	return func(found string) error {
+		if expected != "" {
+			if plain(expected) != plain(found) {
+				return fmt.Errorf("this host's certificate comes from another CA than the one you named; nothing was changed. It is %s", found)
+			}
+			return nil
+		}
+		if st, err := stdin.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+			return errors.New("root on this host hasn't confirmed the Core yet. Run it in a terminal, or add --trust-ca with the fingerprint from " + where)
+		}
+		fmt.Fprintf(stdout, "Requests will be accepted from the Core with this CA:\n\n  %s\n\nCompare it with %s.\nIs it the same? [y/N] ", found, where)
+		answer, _ := bufio.NewReader(stdin).ReadString('\n')
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y", "yes":
+			fmt.Fprintln(stdout)
+			return nil
+		}
+		return errors.New("nothing was changed")
+	}
+}
+
+// trustCore pins the CA and agent id of this host's enrollment.
+func trustCore(cfg *operator.Config, envPath string, confirm func(string) error) error {
 	env, err := readEnvFile(envPath)
 	if err != nil {
 		return err
@@ -221,7 +253,13 @@ func trustCore(cfg *operator.Config, envPath string) error {
 	if bundle == nil {
 		return fmt.Errorf("this host has no certificate from the Core yet (looked in %s). Enroll it, or start the agent and wait a minute, then try again", stateDir)
 	}
-	cfg.AgentID, cfg.CA = bundle.Meta.AgentID, string(bundle.CAPEM)
+	note, err := operator.LoadEnrollment(filepath.Join(filepath.Dir(envPath), operator.EnrollmentFile))
+	if err != nil {
+		return err
+	}
+	if err := cfg.Trust(bundle.Meta.AgentID, bundle.CA, note, confirm); err != nil {
+		return err
+	}
 	cfg.DockerSocket = env.get("DOCKER_SOCKET")
 	return nil
 }

@@ -67,7 +67,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runEnroll(args[1:], os.Stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "operator" {
-		return runOperator(args[1:], stdout, stderr)
+		return runOperator(args[1:], os.Stdin, stdout, stderr)
 	}
 	cmd := "run"
 	for _, a := range args {

@@ -219,6 +219,8 @@ Names narrow it down, `*` is a wildcard and `!` leaves something out:
 sudo nexora-agent operator allow containers='*,!vaultwarden' services='nginx,php*'
 ```
 
+An exception counts for every name a service has: `!ssh` also covers `sshd`, where that is the same one. A host that joined with an API key instead of a token asks you once to compare the fingerprint of Nexora's certificate authority.
+
 To take it back, use `deny` with the same names. This stops everything at once, even when Nexora is down:
 
 ```bash

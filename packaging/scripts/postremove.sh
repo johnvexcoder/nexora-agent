@@ -6,6 +6,6 @@ if [ -d /run/systemd/system ]; then
 fi
 if [ "$1" = "purge" ]; then
 	rm -rf /var/lib/nexora-agent /var/lib/nexora-agent-operator
-	rm -f /etc/nexora-agent/agent-api-key /etc/nexora-agent/operator.json /etc/nexora-agent/operator-key.pem
+	rm -f /etc/nexora-agent/agent-api-key /etc/nexora-agent/operator.json /etc/nexora-agent/operator-key.pem /etc/nexora-agent/enrollment.json
 fi
 exit 0

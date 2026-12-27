@@ -25,6 +25,7 @@ import (
 	"github.com/johnvexcoder/nexora-agent/internal/host"
 	"github.com/johnvexcoder/nexora-agent/internal/hostfs"
 	"github.com/johnvexcoder/nexora-agent/internal/identity"
+	"github.com/johnvexcoder/nexora-agent/internal/operator"
 	"github.com/johnvexcoder/nexora-agent/internal/pki"
 )
 
@@ -268,6 +269,12 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// A directory can't be hardlinked, and Lchown never follows a symlink.
 		if st, err := os.Lstat(stateDir); err == nil && st.IsDir() {
 			_ = os.Lchown(stateDir, uid, gid)
+		}
+	}
+	if os.Geteuid() == 0 {
+		note := operator.Enrollment{AgentID: res.Bundle.Meta.AgentID, CA: string(res.Bundle.CAPEM)}
+		if err := note.Save(filepath.Join(filepath.Dir(*configPath), operator.EnrollmentFile)); err != nil {
+			return fail(fmt.Errorf("noting the Core beside %s: %w", *configPath, err))
 		}
 	}
 	env.set("DASHBOARD_URL", dashboardURL)

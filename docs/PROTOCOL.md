@@ -186,6 +186,8 @@ On each channel the operator speaks first:
 
 The operator accepts a request only if the certificate comes from the CA pinned at enrollment, is meant for code signing and is named `nexora-command`. Agents hold certificates of the same CA, and theirs don't qualify. The signature covers the one-time key of the hello, so a recorded request is worthless.
 
+The certificate files in `STATE_DIR` belong to the agent's user, so `operator allow` doesn't take the CA from there on trust. `enroll`, run as root, notes agent id and CA in `/etc/nexora-agent/enrollment.json`, which only root can write. Without a matching note or an earlier pin, for example on a host that joined with an API key, root has to compare the fingerprint or pass `--trust-ca`.
+
 Every later frame is sealed with AES-256-GCM. The keys come from X25519 through HKDF-SHA256, one per direction, and the nonce counts frames. The first byte says what a frame is:
 
 | Kind | Direction | Content |
@@ -199,7 +201,7 @@ Every later frame is sealed with AES-256-GCM. The keys come from X25519 through 
 | `x` | Core → operator | End the terminal |
 
 - `describe` needs no permission and answers what the host allows, its scripts, pools, package manager and Docker.
-- Every action belongs to one capability: `containers`, `services`, `updates`, `power`, `guests`, `maintenance`, `scripts`, `terminal` or `container-terminal`. The operator checks arguments and allowlist itself, whatever the Core has checked.
+- Every action belongs to one capability: `containers`, `services`, `updates`, `power`, `guests`, `maintenance`, `scripts`, `terminal` or `container-terminal`. The operator checks arguments and allowlist itself, whatever the Core has checked. For a systemd service it checks every name the unit has, so an alias doesn't get around an exception.
 - A job has a directory in `/var/lib/nexora-agent-operator/jobs`. It goes on when the connection or the operator ends; with `attach` the Core follows it from `offset`. The same `id` never runs twice.
 - Terminals end with their channel.
 

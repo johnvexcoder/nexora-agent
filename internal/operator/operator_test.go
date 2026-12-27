@@ -10,6 +10,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -24,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/johnvexcoder/nexora-agent/internal/pki"
 	"github.com/johnvexcoder/nexora-agent/internal/pki/pkitest"
 )
 
@@ -525,6 +528,13 @@ func TestContainersAndStacks(t *testing.T) {
 	if out, _ := finish(t, ch); out != "/ # you said hello\n" {
 		t.Fatalf("%q", out)
 	}
+	// Linked containers have more than one name, in any order
+	db := member("db", "db", "")
+	db.Names = []string{"/shop-app/db", "/shop-db"}
+	if db.name() != "shop-db" {
+		t.Fatalf("%q", db.name())
+	}
+
 	if _, res := finish(t, r.dial(ask("term-0000002", "container.terminal", Args{Name: "shop-db"}))); res.OK {
 		t.Fatal("only web may be entered")
 	}
@@ -552,6 +562,80 @@ func TestPatterns(t *testing.T) {
 	}
 	if name, p, err := ParseAllow("services=nginx, php*,!ssh"); err != nil || name != Services || !slices.Equal(p, []string{"nginx", "php*", "!ssh"}) {
 		t.Fatalf("%s %v %v", name, p, err)
+	}
+}
+
+func TestAServiceIsHeldAgainstAllItsNames(t *testing.T) {
+	names := parseUnitNames("Id=ssh.service\nNames=ssh.service sshd.service\n")
+	if !slices.Equal(names, []string{"ssh", "sshd"}) {
+		t.Fatalf("%v", names)
+	}
+	for _, c := range []struct {
+		list []string
+		name string
+		want bool
+	}{
+		{[]string{"*"}, "sshd", true}, {[]string{"*", "!ssh"}, "sshd", false}, {[]string{"*", "!sshd"}, "ssh", false},
+		{[]string{"sshd"}, "sshd", true}, {[]string{"!nginx"}, "sshd", true},
+	} {
+		tk := &task{cfg: &Config{Allow: map[string][]string{Services: c.list}}}
+		if why := tk.aliasRefused(c.name, names); (why == "") != c.want {
+			t.Errorf("%v %s: %q", c.list, c.name, why)
+		}
+	}
+	tk := &task{cfg: &Config{Allow: map[string][]string{Services: {"*"}}}}
+	if tk.aliasRefused("helper", []string{"helper", "nexora-agent-operator"}) == "" {
+		t.Error("the operator can be stopped by another name")
+	}
+}
+
+func TestRootDecidesWhichCoreIsObeyed(t *testing.T) {
+	ours, theirs := pkitest.NewCA(t), pkitest.NewCA(t)
+	text := func(ca *pkitest.CA) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Cert.Raw}))
+	}
+	asked := ""
+	no := func(fp string) error { asked = fp; return errors.New("no") }
+	yes := func(fp string) error { asked = fp; return nil }
+
+	// Nobody has vouched for it: ask, and change nothing on a no
+	c := &Config{}
+	if c.Trust("a1", ours.Cert, nil, no) == nil || c.CA != "" || c.AgentID != "" || asked != pki.Fingerprint(ours.Cert) {
+		t.Fatalf("%+v, asked %q", c, asked)
+	}
+	if err := c.Trust("a1", ours.Cert, nil, yes); err != nil || c.CA != text(ours) || c.AgentID != "a1" {
+		t.Fatalf("%v %+v", err, c)
+	}
+	// The same again needs no answer; another CA or agent does
+	if err := c.Trust("a1", ours.Cert, nil, no); err != nil {
+		t.Fatal(err)
+	}
+	if c.Trust("a1", theirs.Cert, nil, no) == nil || c.Trust("a2", ours.Cert, nil, no) == nil || c.CA != text(ours) || c.AgentID != "a1" {
+		t.Fatalf("%+v", c)
+	}
+	// Root's note of the enrollment is enough, and only for what it says
+	file := filepath.Join(t.TempDir(), EnrollmentFile)
+	if note, err := LoadEnrollment(file); note != nil || err != nil {
+		t.Fatalf("%v %v", note, err)
+	}
+	if err := (Enrollment{AgentID: "a3", CA: text(theirs)}).Save(file); err != nil {
+		t.Fatal(err)
+	}
+	note, err := LoadEnrollment(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Trust("a4", theirs.Cert, note, no) == nil {
+		t.Fatal("another agent id was taken")
+	}
+	if err := c.Trust("a3", theirs.Cert, note, no); err != nil || c.CA != text(theirs) || c.AgentID != "a3" {
+		t.Fatalf("%v %+v", err, c)
+	}
+	if err := os.Chmod(file, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadEnrollment(file); err == nil {
+		t.Fatal("a note others can write was taken")
 	}
 }
 

@@ -100,11 +100,15 @@ type container struct {
 	Labels map[string]string `json:"Labels"`
 }
 
+// name is the container's own name. Names also has those that other
+// containers link to it by, such as /web/db, in any order.
 func (c container) name() string {
-	if len(c.Names) == 0 {
-		return ""
+	for _, n := range c.Names {
+		if n = strings.TrimPrefix(n, "/"); !strings.Contains(n, "/") {
+			return n
+		}
 	}
-	return strings.TrimPrefix(c.Names[0], "/")
+	return ""
 }
 
 func (d docker) list(ctx context.Context) ([]container, error) {
@@ -162,7 +166,7 @@ func (t *task) stack(ctx context.Context, verb string) Result {
 		return failed("There is no stack %q on this host.", t.args.Stack)
 	}
 	for _, c := range members {
-		if !t.cfg.Covers(Containers, c.name()) {
+		if c.name() == "" || !t.cfg.Covers(Containers, c.name()) {
 			return failed("This host's list of allowed containers leaves out %q, which is part of the stack.", c.name())
 		}
 	}

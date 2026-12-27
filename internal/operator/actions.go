@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -299,6 +300,13 @@ func (t *task) service(ctx context.Context, verb string) Result {
 	switch initSystem() {
 	case "systemd":
 		unit := name + ".service"
+		names, why := unitNames(ctx, unit)
+		if why == "" {
+			why = t.aliasRefused(name, names)
+		}
+		if why != "" {
+			return failed("%s", why)
+		}
 		exit, err = t.job.command(ctx, 3*time.Minute, "systemctl", "--no-ask-password", verb, "--", unit)
 		_, _ = t.job.command(ctx, 10*time.Second, "systemctl", "--no-pager", "--lines=10", "status", "--", unit)
 	case "openrc":
@@ -310,6 +318,47 @@ func (t *task) service(ctx context.Context, verb string) Result {
 		return Result{Exit: exit, Message: err.Error()}
 	}
 	return done("%s %s", name, past(verb))
+}
+
+// unitNames asks systemd for every name of a unit.
+func unitNames(ctx context.Context, unit string) (names []string, why string) {
+	r := sysx.Run(ctx, 15*time.Second, "systemctl", "--no-pager", "show", "--property=Id", "--property=Names", "--", unit)
+	names = parseUnitNames(r.Stdout)
+	if !r.OK() || len(names) == 0 {
+		return nil, "systemd doesn't say what else " + unit + " is called, so it was left alone."
+	}
+	return names, ""
+}
+
+// parseUnitNames reads the Id= and Names= lines of `systemctl show`.
+func parseUnitNames(s string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		k, v, _ := strings.Cut(l, "=")
+		if k != "Id" && k != "Names" {
+			continue
+		}
+		for _, n := range strings.Fields(v) {
+			if n = strings.TrimSuffix(n, ".service"); !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+// aliasRefused holds the other names of a service against the list too: on
+// Debian sshd is an alias of ssh, and "!ssh" means both.
+func (t *task) aliasRefused(name string, names []string) string {
+	for _, n := range names {
+		if why := validService(Args{Name: n}); why != "" {
+			return why
+		}
+		if t.cfg.Excludes(Services, n) {
+			return fmt.Sprintf("%q is the same service as %q, which this host's list of allowed services leaves out.", name, n)
+		}
+	}
+	return ""
 }
 
 func past(verb string) string {

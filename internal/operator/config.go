@@ -33,6 +33,7 @@ import (
 	"syscall"
 
 	"github.com/johnvexcoder/nexora-agent/internal/atomicfile"
+	"github.com/johnvexcoder/nexora-agent/internal/pki"
 )
 
 // Paths of an installed operator.
@@ -158,8 +159,10 @@ func (c *Config) Save(file string, owner *atomicfile.Owner) error {
 	return atomicfile.WriteFile(file, append(b, '\n'), 0o640, owner)
 }
 
-func (c *Config) ca() (*x509.Certificate, error) {
-	block, _ := pem.Decode([]byte(c.CA))
+func (c *Config) ca() (*x509.Certificate, error) { return parseCA(c.CA) }
+
+func parseCA(text string) (*x509.Certificate, error) {
+	block, _ := pem.Decode([]byte(text))
 	if block == nil || block.Type != "CERTIFICATE" {
 		return nil, errors.New("the pinned CA is not a PEM certificate")
 	}
@@ -171,6 +174,66 @@ func (c *Config) ca() (*x509.Certificate, error) {
 		return nil, errors.New("the pinned certificate is not a CA")
 	}
 	return cert, nil
+}
+
+// EnrollmentFile lies beside the agent's settings, where only root can write.
+const EnrollmentFile = "enrollment.json"
+
+// Enrollment is root's own note of the Core this host was enrolled with. The
+// certificate the agent uses belongs to the agent's user, so it can't vouch
+// for itself when root decides whom to obey.
+type Enrollment struct {
+	AgentID string `json:"agentId"`
+	CA      string `json:"ca"`
+}
+
+// Save writes the note; root has to be the one who does.
+func (e Enrollment) Save(file string) error {
+	b, err := json.MarshalIndent(e, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFile(file, append(b, '\n'), 0o600, nil)
+}
+
+// LoadEnrollment reads the note. A host that got its certificate with an API
+// key has none, which gives nil.
+func LoadEnrollment(file string) (*Enrollment, error) {
+	f, err := os.Open(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := rootOwned(f); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	var e Enrollment
+	if err := json.NewDecoder(f).Decode(&e); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return &e, nil
+}
+
+// Trust pins the Core that is to be obeyed. agentID and ca come from files the
+// agent's user can write. Unless root has seen the same before, at enrollment
+// or the last time something was allowed, confirm has to agree to the
+// fingerprint of the CA; nothing changes if it doesn't.
+func (c *Config) Trust(agentID string, ca *x509.Certificate, note *Enrollment, confirm func(fingerprint string) error) error {
+	seen := func(id, text string) bool {
+		known, err := parseCA(text)
+		return err == nil && id == agentID && known.Equal(ca)
+	}
+	if !seen(c.AgentID, c.CA) && (note == nil || !seen(note.AgentID, note.CA)) {
+		if err := confirm(pki.Fingerprint(ca)); err != nil {
+			return err
+		}
+	}
+	c.AgentID = agentID
+	c.CA = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}))
+	return nil
 }
 
 // Allowed lists the allowed capabilities, in their usual order.
@@ -190,13 +253,29 @@ func (c *Config) Covers(capability, name string) bool {
 	return matches(c.Allow[capability], name)
 }
 
-func matches(patterns []string, name string) bool {
-	yes, only := false, false
+// Excludes reports whether a pattern with ! leaves name out.
+func (c *Config) Excludes(capability, name string) bool {
+	return excludes(c.Allow[capability], name)
+}
+
+func excludes(patterns []string, name string) bool {
 	for _, p := range patterns {
 		if p, no := strings.CutPrefix(p, "!"); no {
-			if ok, _ := path.Match(p, name); ok {
-				return false
+			if ok, _ := path.Match(p, name); ok || p == "*" {
+				return true
 			}
+		}
+	}
+	return false
+}
+
+func matches(patterns []string, name string) bool {
+	if excludes(patterns, name) {
+		return false
+	}
+	yes, only := false, false
+	for _, p := range patterns {
+		if strings.HasPrefix(p, "!") {
 			continue
 		}
 		only = true
