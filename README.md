@@ -9,7 +9,7 @@
 It reports metrics, containers, disks, sensors and logs, and carries out actions where you allow them.<br>
 One binary, no runtime to install, no open port.
 
-[![Version](https://img.shields.io/static/v1?style=for-the-badge&label=Version&message=3.0%20alpha&color=34D399)](https://github.com/johnvexcoder/nexora-agent/releases)
+[![Version](https://img.shields.io/static/v1?style=for-the-badge&label=Version&message=3.0%20RC&color=34D399)](https://github.com/johnvexcoder/nexora-agent/releases)
 [![Go](https://img.shields.io/static/v1?style=for-the-badge&label=Go&message=Standard%20library%20only&color=00ADD8&logo=go&logoColor=white)](go.mod)
 [![Platform](https://img.shields.io/static/v1?style=for-the-badge&label=Linux&message=deb%20%7C%20rpm%20%7C%20apk%20%7C%20Arch&color=A78BFA&logo=linux&logoColor=white)](#installation)
 [![License](https://img.shields.io/static/v1?style=for-the-badge&label=License&message=GPLv3&color=3B82F6&logo=gnu&logoColor=white)](LICENSE)
@@ -39,7 +39,7 @@ Nexora Lab is the dashboard. Nexora Agent is what runs on each host it watches: 
 - **It does nothing on its own account.** Restarting, updating and terminals are off until root on that host allows them.
 
 > [!NOTE]
-> Version 3 is new, written in Go, and an alpha. It replaces the [Node.js agent (v2)](#the-nodejs-agent-v2), which keeps working with the same Nexora.
+> Version 3 is new, written in Go, and a release candidate: well tested by its automated tests, but not yet on many real machines. It replaces the [Node.js agent (v2)](#the-nodejs-agent-v2), which keeps working with the same Nexora.
 
 ## Contents
 

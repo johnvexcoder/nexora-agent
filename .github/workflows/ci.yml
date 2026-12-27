@@ -57,3 +57,40 @@ jobs:
           sudo dpkg -r nexora-agent
       - name: Shell scripts
         run: shellcheck -s sh packaging/scripts/*.sh && shellcheck -s sh -e SC2034,SC2154 packaging/openrc/nexora-agent
+
+  # A release as people get it: built whole, and put on five distributions by
+  # the installer.
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - run: make release
+      - name: Install it
+        run: |
+          python3 -m http.server 8080 --bind 127.0.0.1 --directory build/release > /dev/null 2>&1 &
+          want="$(sed -n 's/^VERSION ?= //p' Makefile)"
+          try() { # try IMAGE [WHAT TO DO FIRST]
+            echo "::group::$1"
+            docker run --rm --network host -e NEXORA_AGENT_BASE_URL=http://127.0.0.1:8080 \
+              -v "$PWD/build/release/get.sh:/get.sh:ro" "$1" sh -ec "${2:-:}
+                sh /get.sh --dashboard-url https://nexora.example.com/api --no-start
+                nexora-agent version | tee /dev/stderr | grep -qF '$want'
+                grep -q '^DASHBOARD_URL=https://nexora.example.com/api' /etc/nexora-agent/agent.env
+                id nexora-agent"
+            echo "::endgroup::"
+          }
+          try debian:stable-slim 'apt-get update -qq; apt-get install -y -qq curl > /dev/null'
+          try fedora:latest
+          try alpine:latest
+          try archlinux:latest
+          try opensuse/tumbleweed
+      - name: Alpine knows the version
+        run: |
+          file="$(basename build/release/nexora-agent_*_x86_64.apk _x86_64.apk)"
+          docker run --rm alpine:latest apk version --check "${file#nexora-agent_}"

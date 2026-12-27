@@ -7,7 +7,7 @@
 #   make release    cross + package + SHA256SUMS in build/release
 #   make clean
 
-VERSION ?= 3.0.0-alpha.1
+VERSION ?= 3.0.0-rc.1
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 GO      ?= go
 # node_modules carries a stray Go package; never let ./... reach it.
@@ -50,11 +50,14 @@ package: cross
 	@# nfpm doesn't expand variables in contents.src: stage each binary at a fixed path.
 	@# Debian has one 32-bit ARM hard-float arch (armhf); its deb is built from
 	@# the ARMv6 binary so it also runs on Raspberry Pi OS (ARMv6+VFP baseline).
+	@# Alpine takes 3.0.0_rc1 for a version, but not 3.0.0_rc.1.
 	@for arch in $(ARCHES); do \
 	  install -m755 $(BIN_DIR)/nexora-agent-linux-$$arch build/stage/nexora-agent; \
 	  for fmt in $(FORMATS); do \
 	    [ "$$arch-$$fmt" = arm7-deb ] && continue; \
-	    ARCH=$$arch VERSION=$(VERSION) \
+	    v=$(VERSION); \
+	    [ "$$fmt" != apk ] || v=$$(echo "$$v" | sed 's/-\([a-z]*\)\.\([0-9]\)/-\1\2/'); \
+	    ARCH=$$arch VERSION=$$v \
 	      $(NFPM) package --config packaging/nfpm.yaml --packager $$fmt --target $(REL_DIR)/ >/dev/null || exit 1; \
 	  done; \
 	done
@@ -65,6 +68,10 @@ package: cross
 	  tar -C $$d --owner=0 --group=0 --sort=name -czf $(REL_DIR)/nexora-agent_$(VERSION)_linux_$$arch.tar.gz nexora-agent-$(VERSION); \
 	  rm -rf $$d; \
 	done
+	@# GitHub renames files with a ~ in their name, and then SHA256SUMS and the
+	@# installer would look for files that aren't there.
+	@for f in $(REL_DIR)/*~*; do [ ! -e "$$f" ] || mv "$$f" "$$(echo "$$f" | tr '~' '-')"; done
+	@! ls -1 $(REL_DIR) | grep '[^A-Za-z0-9._-]' || { echo "GitHub would rename these files" >&2; exit 1; }
 	@ls -1 $(REL_DIR)
 
 release: clean package
